@@ -12,8 +12,9 @@ import java.util.Locale
  * 同步，由 [MuseDbSync] 负责登录、同步、校验与安装；本类负责同步时效、版本文件
  * 与可读错误包装。
  *
- * 同步时效：默认 **30 天**（[SYNC_TTL_DAYS]）。未到期时启动不联网同步，直接用
- * 本地曲库；到期后才向服务器查询版本并在有更新时下载。
+ * 同步策略（1.6.0 起）：**不再自动同步**。曲库数据库只能由用户手动安装——可在设置里
+ * 在线下载，或从 U 盘 / 导入目录读取 muse.db（见 MainActivity 的安装入口）。
+ * 启动流程只打开本地数据库，不联网、不检查版本。下方 30 天时效相关接口仅为兼容保留。
  */
 object DatabaseBootstrapper {
     private const val TAG = "DatabaseBootstrapper"
@@ -65,6 +66,11 @@ object DatabaseBootstrapper {
     fun getLocalDbVersion(): String? = runCatching {
         versionFile.takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
     }.getOrNull()
+
+    fun clearLocalVersion() {
+        runCatching { versionFile.delete() }
+        runCatching { syncStampFile.delete() }
+    }
 
     /** 下载曲库：仅官方 Muse 同步源；成功后记录同步时间(重置 30 天时效)。 */
     fun download(onProgress: (Int, String?) -> Unit): Result<File> {

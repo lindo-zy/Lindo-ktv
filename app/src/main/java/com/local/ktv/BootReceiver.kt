@@ -7,7 +7,8 @@ import android.util.Log
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
+        // QA can be installed beside release and should never compete for audio at boot.
+        if (BuildConfig.DEBUG || intent?.action != Intent.ACTION_BOOT_COMPLETED) return
         runCatching {
             context.startActivity(
                 Intent(context, MainActivity::class.java)

@@ -673,45 +673,12 @@ class MainActivity : AppCompatActivity() {
         lastDatabaseProgressText = ""
         showDatabaseLoading(true, "正在初始化曲库...", null)
         io.execute {
-            var bootstrapError: Throwable? = null
-            var usedOldDatabase = false
-
-            // 先尝试打开本地曲库；仅当本地不可用或已过 30 天时效时才联网同步。
-            var ok = library.muse.open()
-            val syncDue = DatabaseBootstrapper.isSyncDue()
-            if (!ok || syncDue) {
-                val reason = if (!ok) "本地曲库不可用" else "已到 ${DatabaseBootstrapper.SYNC_TTL_DAYS} 天同步时效"
-                Log.i(TAG, "触发曲库服务器同步：$reason")
-                val remoteVersion = DatabaseBootstrapper.fetchRemoteVersion()
-                if (remoteVersion != null) {
-                    val localVersion = DatabaseBootstrapper.getLocalDbVersion()
-                    if (!ok || remoteVersion != localVersion) {
-                        library.muse.close()
-                        val result = DatabaseBootstrapper.download(::showDatabaseDownloadProgress)
-                        bootstrapError = result.exceptionOrNull()
-                        ok = result.isSuccess && library.muse.open()
-                        if (!ok) {
-                            // A failed online update must not make an existing local catalog unusable.
-                            usedOldDatabase = library.muse.open()
-                            ok = usedOldDatabase
-                        }
-                    } else {
-                        // 版本一致：本次已完成有效校验，重置时效起点。
-                        DatabaseBootstrapper.markSynced()
-                    }
-                } else {
-                    // 取远端版本失败 = 登录/同步没成功（老设备常见于 TLS 根证书缺失）。
-                    // 以前这里只写 logcat 且不设 bootstrapError，界面只会显示兜底的
-                    // 「未找到可用曲库」，远程日志里也什么都看不到 —— 排查非常困难。
-                    bootstrapError = IllegalStateException("无法连接曲库服务器（获取远端版本失败）")
-                    Log.w(TAG, "曲库同步到期，但获取远端版本失败，本次继续使用本地曲库")
-                    MiliLog.warn(
-                        "DB-SYNC fetchRemoteVersion=null localDbOk=$ok syncDue=$syncDue " +
-                            "sdk=${android.os.Build.VERSION.SDK_INT} root=${AppPaths.root.absolutePath}",
-                    )
-                }
-            } else {
-                Log.i(TAG, "曲库未到期(${DatabaseBootstrapper.syncStatusText()})，跳过服务器同步")
+            // 曲库数据库只允许手动安装：启动时不再联网检查/下载（库文件约 1GB）。
+            // 未安装时正常进入首页，同时弹出手动安装入口（在线安装 / 从 U 盘安装）。
+            val ok = library.muse.open()
+            if (!ok) {
+                Log.i(TAG, "曲库未安装：跳过自动同步（本版起数据库只支持手动安装）")
+                MiliLog.info("DB not installed, auto sync disabled")
             }
 
             val count = if (ok) library.muse.songCount() else 0
@@ -722,7 +689,6 @@ class MainActivity : AppCompatActivity() {
                     refreshLibrary {
                         showDatabaseLoading(false, "", null)
                         showHomePage()
-                        if (usedOldDatabase && bootstrapError != null) toast("曲库更新失败，已使用本地曲库")
                         if (catalogRefreshPending) refreshCurrentCatalogPage()
                         // 启动自动随机播放: 仅当启动时无恢复播放/空队列且允许顺序播放时触发一次。
                         if (startupRandomPending) {
@@ -733,8 +699,9 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 } else {
-                    val reason = bootstrapError?.message.orEmpty().ifBlank { "未找到可用曲库" }
-                    showDatabaseLoadingFailure("曲库初始化失败：$reason")
+                    showDatabaseLoading(false, "", null)
+                    showHomePage()
+                    showDatabaseInstallPrompt()
                 }
             }
         }
@@ -1900,7 +1867,7 @@ class MainActivity : AppCompatActivity() {
         panel.addView(sectionTitle("本地导入"))
         panel.addView(
             label(
-                "请把歌曲放入 ${AppPaths.importDir.absolutePath}、${AppPaths.songsDir.absolutePath}、U盘/KTV 或 U盘/songs，支持 mp4/mkv/avi/mp3/flac/wav。",
+                "请把歌曲放入 ${AppPaths.importDir.absolutePath}、${AppPaths.songsDir.absolutePath}，或 U 盘根目录下的 KTV / songs 文件夹；支持 mp4/mkv/avi/mp3/flac/wav，文件名建议「歌手+歌名」或「歌手-歌名」。",
                 20,
                 Color.LTGRAY
             )
@@ -3167,12 +3134,18 @@ class MainActivity : AppCompatActivity() {
     private fun showStorageDialog() {
         val root = library.rootDir
         val importRoot = library.importDir
+        val volumes = if (library.volumeReport.isEmpty()) {
+            "外置存储：尚未扫描（到「U盘」页点「扫描导入目录」）"
+        } else {
+            "外置存储：\n" + library.volumeReport.joinToString("\n") { "  $it" }
+        }
         val message = ("歌曲目录：" + root.getAbsolutePath()
                 + "\n可用空间：" + formatSize(root.getFreeSpace())
                 + "\n导入目录：" + importRoot.getAbsolutePath()
                 + "\n录音目录：" + recordDir().getAbsolutePath()
                 + "\n曲库总数：" + library.allSongs().size
-                + "\n下载任务：" + downloads.size)
+                + "\n下载任务：" + downloads.size
+                + "\n" + volumes)
         AlertDialog.Builder(this).setTitle("存储信息").setMessage(message)
             .setPositiveButton("确定", null).create().showForTv(DialogInterface.BUTTON_POSITIVE)
     }
@@ -7864,7 +7837,7 @@ class MainActivity : AppCompatActivity() {
         loadOrderedList()
     }
 
-    /** 首页"本地"卡片 - 显示已下载歌曲  */
+    /** 显示已下载歌曲及当前挂载的 U 盘歌曲。 */
     private fun showLocalPage() {
         searchScope = "local"
         activeSearchQuery = ""
@@ -7881,7 +7854,7 @@ class MainActivity : AppCompatActivity() {
         currentCategoryIndex = 0
         searchLanguage = "全部"
         updateCategories()
-        loadLocalCatalogPage()
+        loadLocalCatalogPage(rescan = true)
         io.execute {
             val languages = if (library.muse.isAvailable()) library.muse.languages() else emptyList()
             main.post {
@@ -9021,7 +8994,7 @@ class MainActivity : AppCompatActivity() {
         renderSongList()
     }
 
-    private fun loadLocalCatalogPage() {
+    private fun loadLocalCatalogPage(rescan: Boolean = false) {
         browseMode = "local"
         val language = searchLanguage.ifEmpty { browseParam.orEmpty() }
         val query = activeSearchQuery.trim().uppercase(Locale.ROOT)
@@ -9029,6 +9002,9 @@ class MainActivity : AppCompatActivity() {
         val requestVersion = ++browseRequestVersion
         val pageSize = MuseDatabase.PAGE_SIZE
         io.execute {
+            if (rescan) {
+                scanWithTimeout(RANDOM_SCAN_TIMEOUT_MS) { library.scanLocal() }
+            }
             val localSongs = localSongInventory()
             downloads.asSequence().map { it.song }
                 .plus(library.allSongs().asSequence())
@@ -9180,19 +9156,25 @@ class MainActivity : AppCompatActivity() {
                     R.drawable.ott_ic_data_upgrade,
                     "曲库",
                     "统计中…",
-                    "更新",
+                    "安装 / 更新",
                 ) {
-                    // 手动强制检查更新(绕过 30 天时效; 仅当服务器版本更新时才下载)
-                    forceDatabaseSync()
+                    // 数据库只能手动安装：这里显式确认后才联网下载，启动流程不再自动触发
+                    confirmOnlineDatabaseInstall()
                 },
-                SettingsEntry(R.drawable.ott_ic_data_setting, "U盘加歌", "扫描U盘内按规定命名的歌曲文件，并添加到曲库中", "立即加歌") { toast("未检测到U盘") },
+                SettingsEntry(
+                    R.drawable.ott_ic_data_setting,
+                    "从U盘安装曲库",
+                    "读取 U 盘 / 导入目录中的 muse.db",
+                    "安装",
+                ) { installDatabaseFromLocal() },
+                SettingsEntry(R.drawable.ott_ic_data_setting, "U盘加歌", "扫描 U 盘上的歌曲并打开本地歌曲列表", "立即加歌") { showLocalPage() },
                 SettingsEntry(R.drawable.ott_ic_setting_storage_space, "预留存储空间", "当前 ${String.format(Locale.ROOT, "%.1f", reserveStorageGb)} GB") { showReserveStorageDialog() },
                 SettingsEntry(R.drawable.ott_ic_data_reset, "自动删歌", "当剩余存储空间低于预留空间时，自动删除最久未使用的歌曲", action = {
                     autoDeleteSongs = !autoDeleteSongs
                     saveState()
                     if (autoDeleteSongs) enforceStorageReserve(showResult = true)
                 }, checked = autoDeleteSongs),
-                SettingsEntry(R.drawable.ott_ic_data_upgrade, "重置数据库", "删除本地数据库并重新下载", "重置") { confirmResetDatabase() },
+                SettingsEntry(R.drawable.ott_ic_data_upgrade, "删除数据库", "删除本地曲库，且不会自动重新下载", "删除") { confirmDeleteDatabase() },
                 SettingsEntry(R.drawable.ott_ic_setting_storage_space, "硬盘读写权限") { toast(storageStatusText()) },
             )
             2 -> listOf(
@@ -9224,13 +9206,19 @@ class MainActivity : AppCompatActivity() {
         io.execute {
             val count = runCatching { library.muse.songCount() }.getOrDefault(0)
             val downloaded = runCatching { countDownloadedFiles() }.getOrDefault(0)
-            // 同步时效(30 天): 未到期不联网, 到期后才触发服务器同步。
-            val syncText = DatabaseBootstrapper.syncStatusText()
+            // 本版起数据库只支持手动安装/更新：这里只展示本地状态与库版本，不再显示同步时效
+            val installed = library.muse.isAvailable()
+            val version = DatabaseBootstrapper.getLocalDbVersion()
+            val state = when {
+                !installed -> "未安装（请手动安装）"
+                version.isNullOrBlank() -> "已安装"
+                else -> "已安装 · 版本 $version"
+            }
             main.post {
                 if (activeSettingsAdapter === adapter) {
                     adapter.updateSubtitle(
                         "曲库",
-                        "数据库 $count 首  本地已下载 $downloaded 首  ·  ${DatabaseBootstrapper.SYNC_TTL_DAYS} 天同步: $syncText",
+                        "数据库 $count 首  本地已下载 $downloaded 首  ·  $state",
                     )
                 }
             }
@@ -9241,15 +9229,39 @@ class MainActivity : AppCompatActivity() {
      * 手动强制检查曲库更新(绕过 30 天时效)。
      * 仅在服务器版本更新(或本地库不可用)时才下载, 避免无谓的大文件传输。
      */
+    private var databaseOperationRunning = false
+
+    private fun beginDatabaseOperation(): Boolean {
+        if (databaseOperationRunning || databaseBootstrapRunning) {
+            toast("曲库正在处理，请稍后再试")
+            return false
+        }
+        databaseOperationRunning = true
+        lastDatabaseProgressText = ""
+        return true
+    }
+
+    private fun finishDatabaseOperation(changed: Boolean = false) {
+        databaseOperationRunning = false
+        showDatabaseLoading(false, "", null)
+        if (changed) {
+            browseRequestVersion++
+            remoteSearchCache.clear()
+            synchronized(browsePageCache) { browsePageCache.clear() }
+            synchronized(browseCountCache) { browseCountCache.clear() }
+        }
+        if (!isFinishing && !isDestroyed) showSettingsSection(1, false)
+    }
+
     private fun forceDatabaseSync() {
+        if (!beginDatabaseOperation()) return
         showDatabaseLoading(true, "正在检查曲库更新...", null)
         io.execute {
             val remoteVersion = DatabaseBootstrapper.fetchRemoteVersion()
             if (remoteVersion == null) {
                 main.post {
-                    showDatabaseLoading(false, "", null)
+                    finishDatabaseOperation()
                     toast("检查失败：无法连接曲库服务器")
-                    showSettingsSection(1, false)
                 }
                 return@execute
             }
@@ -9257,22 +9269,187 @@ class MainActivity : AppCompatActivity() {
             if (library.muse.isAvailable() && remoteVersion == localVersion) {
                 DatabaseBootstrapper.markSynced()
                 main.post {
-                    showDatabaseLoading(false, "", null)
+                    finishDatabaseOperation()
                     toast("曲库已是最新版本")
-                    showSettingsSection(1, false)
                 }
                 return@execute
             }
             library.muse.close()
             val result = DatabaseBootstrapper.download(::showDatabaseDownloadProgress)
-            val ok = result.isSuccess && library.muse.open()
+            val opened = library.muse.open()
             main.post {
-                if (ok) {
-                    showDatabaseLoading(false, "", null)
+                finishDatabaseOperation(changed = result.isSuccess)
+                if (result.isSuccess && opened) {
                     toast("曲库同步完成")
-                    showSettingsSection(1, false)
-                } else {
-                    showDatabaseLoadingFailure("曲库同步失败：${result.exceptionOrNull()?.message.orEmpty()}")
+                } else if (!isFinishing && !isDestroyed) {
+                    val message = result.exceptionOrNull()?.message ?: "下载完成，但无法打开曲库文件"
+                    AlertDialog.Builder(this)
+                        .setTitle("曲库安装失败")
+                        .setMessage(message)
+                        .setPositiveButton("确定", null)
+                        .create().showForTv(DialogInterface.BUTTON_POSITIVE)
+                }
+            }
+        }
+    }
+
+    /** 启动时未安装曲库：给出手动安装入口（App 不会自动下载）。 */
+    private fun showDatabaseInstallPrompt() {
+        AlertDialog.Builder(this)
+            .setTitle("未安装曲库")
+            .setMessage(
+                "曲库数据库需要手动安装，App 不会自动下载。\n" +
+                    "可在线下载安装（约 1GB），或从 U 盘 / 导入目录读取 muse.db。",
+            )
+            .setPositiveButton("在线安装") { _, _ -> confirmOnlineDatabaseInstall() }
+            .setNeutralButton("从U盘安装") { _, _ -> installDatabaseFromLocal() }
+            .setNegativeButton("稍后", null)
+            .create().showForTv()
+    }
+
+    /** 在线安装前的显式确认（约 1GB 下载，不能静默触发）。 */
+    private fun confirmOnlineDatabaseInstall() {
+        AlertDialog.Builder(this)
+            .setTitle("在线安装曲库")
+            .setMessage("将从官方曲库服务器下载并安装。下载约 430 MB，解压约 1 GB，安装期间需要同时保存这两个文件。是否继续？")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("开始") { _, _ -> forceDatabaseSync() }
+            .create().showForTv()
+    }
+
+    /** 扫描 U 盘 / 导入目录中的 muse.db，手动安装到曲库目录。 */
+    private fun installDatabaseFromLocal() {
+        busy(true, "正在查找曲库文件...")
+        io.execute {
+            val candidates = databaseFileCandidates()
+            main.post {
+                busy(false, "")
+                if (candidates.isEmpty()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("未找到曲库文件")
+                        .setMessage(
+                            "请把 muse.db 放到以下任一位置后重试：\n" +
+                                "· ${AppPaths.importDir.absolutePath}\n" +
+                                "· U 盘/KTV/muse.db\n" +
+                                "· U 盘/MaidongKTV/muse.db",
+                        )
+                        .setPositiveButton("确定", null)
+                        .create().showForTv(DialogInterface.BUTTON_POSITIVE)
+                    return@post
+                }
+                val file = candidates.first()
+                AlertDialog.Builder(this)
+                    .setTitle("安装本地曲库")
+                    .setMessage(
+                        "来源：${file.absolutePath}\n" +
+                            "大小：${formatSize(file.length())}\n\n" +
+                            "将覆盖当前曲库数据库，是否继续？",
+                    )
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("安装") { _, _ -> copyAndInstallDatabase(file) }
+                    .create().showForTv()
+            }
+        }
+    }
+
+    /** 本地曲库候选：导入目录、机身根目录、各外置卷的常见位置，只认 muse.db。 */
+    private fun databaseFileCandidates(): List<File> {
+        val dirs = LinkedHashSet<File>()
+        dirs.add(AppPaths.importDir)
+        dirs.add(AppPaths.root)
+        StorageVolumes.roots(this).forEach { root ->
+            dirs.add(File(root, "MaidongKTV/database"))
+            dirs.add(File(root, "MaidongKTV"))
+            dirs.add(File(root, "KTV"))
+            dirs.add(File(root, "songs"))
+        }
+        val target = runCatching { MuseDatabase.defaultDbFile().canonicalPath }.getOrNull()
+        return dirs.flatMap { dir ->
+            dir.listFiles().orEmpty().filter { file ->
+                file.isFile && file.canRead() && file.name.equals("muse.db", ignoreCase = true)
+            }
+        }.filter { file ->
+            runCatching { file.canonicalPath != target }.getOrDefault(true)
+        }.distinctBy { it.absolutePath }
+    }
+
+    /** 复制本地 muse.db → 校验 songs 表 → 备份并替换正式库。 */
+    private fun copyAndInstallDatabase(source: File) {
+        if (!beginDatabaseOperation()) return
+        showDatabaseLoading(true, "正在安装本地曲库...", 0)
+        io.execute {
+            val target = MuseDatabase.defaultDbFile()
+            val tmp = File(target.parentFile, "${target.name}.local-install")
+            val result = runCatching {
+                target.parentFile?.mkdirs()
+                runCatching { tmp.delete() }
+                val total = source.length().coerceAtLeast(1L)
+                var copied = 0L
+                var lastPercent = -1
+                source.inputStream().buffered(256 * 1024).use { input ->
+                    java.io.FileOutputStream(tmp).buffered(256 * 1024).use { out ->
+                        val buffer = ByteArray(256 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            out.write(buffer, 0, count)
+                            copied += count
+                            val percent = (copied * 100 / total).toInt().coerceIn(0, 100)
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                showDatabaseDownloadProgress(percent, "正在复制曲库 $percent%")
+                            }
+                        }
+                    }
+                }
+                val checkDb = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    tmp.absolutePath,
+                    null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY or
+                        android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                )
+                val songs = try {
+                    checkDb.rawQuery("SELECT COUNT(*) FROM songs WHERE deleted_at IS NULL", null).use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getInt(0) else 0
+                    }
+                } finally {
+                    checkDb.close()
+                }
+                check(songs > 0) { "曲库文件无效（songs 表为空）" }
+
+                library.muse.close()
+                val backup = File(target.parentFile, "${target.name}.backup")
+                backup.delete()
+                if (target.exists()) check(target.renameTo(backup)) { "无法备份旧曲库" }
+                if (!tmp.renameTo(target)) {
+                    backup.renameTo(target)
+                    error("无法安装曲库文件")
+                }
+                if (!library.muse.open()) {
+                    library.muse.close()
+                    target.delete()
+                    backup.renameTo(target)
+                    error("无法打开安装后的曲库")
+                }
+                backup.delete()
+                DatabaseBootstrapper.clearLocalVersion()
+                songs
+            }
+            if (result.isFailure) {
+                tmp.delete()
+                library.muse.open()
+            }
+            main.post {
+                finishDatabaseOperation(changed = result.isSuccess)
+                result.onSuccess { songs ->
+                    toast("本地曲库安装完成：$songs 首")
+                }.onFailure { error ->
+                    if (isFinishing || isDestroyed) return@onFailure
+                    AlertDialog.Builder(this)
+                        .setTitle("本地曲库安装失败")
+                        .setMessage(error.message.orEmpty())
+                        .setPositiveButton("确定", null)
+                        .create().showForTv(DialogInterface.BUTTON_POSITIVE)
                 }
             }
         }
@@ -9282,8 +9459,6 @@ class MainActivity : AppCompatActivity() {
         val manager = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
         return manager?.activeNetworkInfo?.isConnected == true
     }
-
-    private fun networkStatusText(): String = if (isNetworkConnected()) "已连接" else "未连接"
 
     private fun storageStatusText(): String {
         val root = Environment.getExternalStorageDirectory()
@@ -9456,30 +9631,32 @@ class MainActivity : AppCompatActivity() {
         return deletedCount
     }
 
-    private fun confirmResetDatabase() {
+    private fun confirmDeleteDatabase() {
         AlertDialog.Builder(this)
-            .setTitle("重置数据库")
-            .setMessage("将删除本地曲库数据库，然后重新从官方曲库同步下载。不会保留备份，是否继续？")
+            .setTitle("删除本地数据库")
+            .setMessage("将删除本地曲库数据库，且不会自动重新下载。删除后需在「曲库」手动安装，是否继续？")
             .setNegativeButton("取消", null)
-            .setPositiveButton("确认") { _, _ -> resetDatabaseFromMuse() }
+            .setPositiveButton("确认") { _, _ -> deleteLocalDatabase() }
             .create().showForTv()
     }
 
-    private fun resetDatabaseFromMuse() {
-        showDatabaseLoading(true, "正在重置数据库...", null)
+    private fun deleteLocalDatabase() {
+        if (!beginDatabaseOperation()) return
         io.execute {
+            val file = MuseDatabase.defaultDbFile()
             library.muse.close()
-            MuseDatabase.defaultDbFile().delete()
-            val result = DatabaseBootstrapper.download(::showDatabaseDownloadProgress)
-            val opened = result.isSuccess && library.muse.open()
+            val deleted = runCatching {
+                val existed = file.exists()
+                if (existed) check(file.delete()) { "无法删除本地曲库，请检查存储权限" }
+                DatabaseBootstrapper.clearLocalVersion()
+                existed
+            }
+            if (deleted.isFailure) library.muse.open()
             main.post {
-                if (opened) {
-                    showDatabaseLoading(false, "", null)
-                    toast("数据库重置完成")
-                    showSettingsSection(1, false)
-                } else {
-                    showDatabaseLoadingFailure("数据库重置失败：${result.exceptionOrNull()?.message.orEmpty()}")
-                }
+                finishDatabaseOperation(changed = deleted.isSuccess)
+                deleted.onSuccess { existed ->
+                    toast(if (existed) "本地数据库已删除，请手动安装曲库" else "未找到本地数据库")
+                }.onFailure { toast(it.message.orEmpty()) }
             }
         }
     }
@@ -9576,18 +9753,6 @@ class MainActivity : AppCompatActivity() {
             retry.visibility = View.GONE
             retry.isEnabled = true
             retry.setOnClickListener(null)
-        }
-    }
-
-    private fun showDatabaseLoadingFailure(message: String) {
-        showDatabaseLoading(true, "$message\n请检查网络或空间后重试", null)
-        databaseRetryButton?.apply {
-            visibility = View.VISIBLE
-            setOnClickListener {
-                isEnabled = false
-                initializeDatabase()
-            }
-            requestFocus()
         }
     }
 
@@ -10715,14 +10880,14 @@ class MainActivity : AppCompatActivity() {
         originalVocal = store.originalVocal
         vocalChannelMode = store.vocalChannelMode
         musicVolume = store.musicVolume
-        // 均衡器：先恢复保存值，再按本机真实频段数对齐(不同设备频段数/增益范围不同)。
+        // 关闭均衡器时只恢复设置。老电视的音频服务不响应时，启动探测会卡住整个界面。
         KtvEqualizer.restore(
             enabled = store.eqEnabled,
             presetName = store.eqPreset,
             savedLevels = parseEqLevels(store.eqLevels),
-            useGlobalMix = store.eqGlobalMix && KtvEqualizer.globalMixSupported(),
+            useGlobalMix = store.eqGlobalMix && (!store.eqEnabled || KtvEqualizer.globalMixSupported()),
         )
-        KtvEqualizer.alignToDevice(KtvEqualizer.capabilities(this))
+        if (store.eqEnabled) KtvEqualizer.alignToDevice(KtvEqualizer.capabilities(this))
         micVolume = store.micVolume
         tone = store.tone.coerceIn(-5, 5)
         atmosphere = store.atmosphere

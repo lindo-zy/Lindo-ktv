@@ -180,6 +180,17 @@ class Song {
         private fun parseName(value: String): Pair<String, String> {
             var clean = value.replace(Regex("\\s+"), " ").trim()
             clean = clean.replace(Regex("^[0-9]+[.、_\\- ]+"), "").trim()
+            // 「歌手+歌名」是 KTV 曲库最常见的命名之一（本项目 U 盘曲库即为此格式）。
+            // 必须先于 "-" 判断：歌手名本身常含连字符（A-Lin+回家），若先按 "-" 切
+            // 会得到 "A" / "Lin+回家" 这种错误结果。以 "+" 为分隔符时约定 singer 在前。
+            for (plus in listOf("+", "＋")) {
+                val index = clean.indexOf(plus)
+                if (index <= 0 || index >= clean.length - plus.length) continue
+                val first = clean.substring(0, index).trim()
+                val second = clean.substring(index + plus.length).trim()
+                if (first.isEmpty() || second.isEmpty()) continue
+                return second to first
+            }
             for (separator in listOf(" - ", "-", "_", "－", "—", "–")) {
                 val index = clean.indexOf(separator)
                 if (index <= 0 || index >= clean.length - separator.length) continue

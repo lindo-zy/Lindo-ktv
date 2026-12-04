@@ -27,6 +27,10 @@ object AppPaths {
 
     @Volatile private var baseDir: File = File(ROOT_PATH)
 
+    /** Application Context（供 [StorageVolumes] 枚举 StorageManager 卷，不持有 Activity）。 */
+    @Volatile var appContext: Context? = null
+        private set
+
     /** 命中的候选标识（诊断用）。 */
     @Volatile private var resolvedBy: String = "default(not-initialized)"
 
@@ -71,7 +75,15 @@ object AppPaths {
      */
     fun init(context: Context) {
         if (resolvedBy != "default(not-initialized)") return
-        val app = runCatching { context.applicationContext }.getOrDefault(context)
+        val app = runCatching { context.applicationContext }.getOrNull() ?: context
+        appContext = app
+        if (BuildConfig.DEBUG) {
+            // QA 与正式版可同时安装。曲库删除、导入和状态写入只影响各自的数据。
+            baseDir = File(app.filesDir, "MaidongKTV")
+            resolvedBy = "qa-private"
+            Log.i(TAG, "storage root = $baseDir by=$resolvedBy")
+            return
+        }
 
         val candidates = LinkedHashMap<String, File>()
         runCatching { Environment.getExternalStorageDirectory() }.getOrNull()?.let {
