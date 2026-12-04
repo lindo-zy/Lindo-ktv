@@ -3,7 +3,7 @@
   KTV 点歌系统主界面布局
   参考原版 KTV 设计:
     - 顶部:logo + 搜索 + 播放控制按钮(已点/伴唱/切歌/暂停/重唱/调音/正在加载)
-    - 主体:左列(视频窗口)、中列(4个分类卡片)、右列(新歌榜海报)
+    - 首页: 左侧播放，右侧点歌和歌单入口
     - 底部:猜你想唱 + 设置 + 退出
     - 通用外壳:左列(视频+键盘)/ 右列(内容区 + 面包屑 + Tab + 列表)
 -->
@@ -51,7 +51,7 @@
             android:layout_width="wrap_content"
             android:layout_height="32dp"
             android:layout_marginStart="10dp"
-            android:background="@drawable/bg_btn_top_search"
+            android:background="@drawable/bg_btn_glass"
             android:gravity="center_vertical"
             android:paddingStart="12dp"
             android:paddingEnd="16dp"
@@ -202,11 +202,11 @@
             android:id="@+id/btn_bottom_guess"
             android:layout_width="wrap_content"
             android:layout_height="40dp"
-            android:background="@drawable/bg_btn_guess"
+            android:background="@drawable/bg_btn_glass"
             android:gravity="center_vertical"
             android:paddingStart="16dp"
             android:paddingEnd="20dp"
-            android:text="💗 猜你想唱"
+            android:text="猜你想唱"
             android:textColor="#FFFFFFFF"
             android:textSize="14sp" />
 
@@ -701,162 +701,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- ============== 首页: 左侧播放器+快捷卡 / 中部分类 / 右侧海报 ============== -->
-        <LinearLayout
-            android:id="@+id/home_layout"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:orientation="horizontal"
-            android:paddingStart="45dp"
-            android:paddingTop="30dp"
-            android:paddingEnd="45dp"
-            android:paddingBottom="21dp">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="0.55"
-                android:layout_marginEnd="8dp"
-                android:orientation="vertical">
-
-                <FrameLayout
-                    android:id="@+id/home_player_container"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:layout_marginBottom="8dp"
-                    android:background="@drawable/bg_player_window"
-                    android:foreground="@drawable/bg_player_focus"
-                    android:foregroundGravity="fill">
-
-                    <com.local.ktv.player.KtvVideoView
-                        android:id="@+id/home_video_background"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent" />
-
-                    <TextView
-                        android:id="@+id/home_player_song_title"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="top"
-                        android:background="#99000000"
-                        android:padding="8dp"
-                        android:text="当前：未播放    下一首：无"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="14sp"
-                        android:visibility="visible" />
-
-                    <TextView
-                        android:id="@+id/home_player_song_singer"
-                        android:layout_width="1dp"
-                        android:layout_height="1dp"
-                        android:text=""
-                        android:visibility="gone" />
-                </FrameLayout>
-
-                <LinearLayout
-                    android:id="@+id/home_bottom_cards_row"
-                    android:layout_width="match_parent"
-                    android:layout_height="56dp"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/home_card_regular"
-                        android:layout_width="0dp"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_home_card_green"
-                        android:gravity="center_vertical" android:paddingStart="14dp" android:paddingEnd="10dp" android:text="常唱" android:textColor="#FFFFFFFF" android:textSize="20sp" />
-
-                    <TextView
-                        android:id="@+id/home_card_favorite"
-                        android:layout_width="0dp"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_home_card_violet"
-                        android:gravity="center_vertical" android:paddingStart="14dp" android:paddingEnd="10dp" android:text="收藏" android:textColor="#FFFFFFFF" android:textSize="20sp" />
-
-                    <TextView
-                        android:id="@+id/home_card_category"
-                        android:layout_width="0dp"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_home_card_sky"
-                        android:gravity="center_vertical" android:paddingStart="14dp" android:paddingEnd="10dp" android:text="分类" android:textColor="#FFFFFFFF" android:textSize="20sp" />
-                </LinearLayout>
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/home_center_column"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="0.20"
-                android:orientation="vertical"
-                android:layout_marginEnd="8dp">
-
-                <TextView
-                    android:id="@+id/home_card_rank"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:layout_marginBottom="6dp"
-                    android:background="@drawable/home_card_rank"
-                    android:gravity="top|start" android:padding="14dp" android:text="排行榜" android:textColor="#FFFFFFFF" android:textSize="20sp" />
-
-                <TextView
-                    android:id="@+id/home_card_song"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:layout_marginBottom="6dp"
-                    android:background="@drawable/home_card_song"
-                    android:gravity="top|start" android:padding="14dp" android:text="歌名" android:textColor="#FFFFFFFF" android:textSize="20sp" />
-
-                <TextView
-                    android:id="@+id/home_card_singer"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:layout_marginBottom="6dp"
-                    android:background="@drawable/home_card_singer"
-                    android:gravity="top|start" android:padding="14dp" android:text="歌星" android:textColor="#FFFFFFFF" android:textSize="20sp" />
-
-                <TextView
-                    android:id="@+id/home_card_local"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/home_card_local"
-                    android:gravity="top|start" android:padding="14dp" android:text="本地" android:textColor="#FFFFFFFF" android:textSize="20sp" />
-            </LinearLayout>
-
-            <FrameLayout
-                android:id="@+id/home_poster_container"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="0.23"
-                android:background="@drawable/home_banner_0">
-
-                <TextView
-                    android:id="@+id/text_poster_page"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="bottom|end"
-                    android:layout_marginEnd="10dp"
-                    android:layout_marginBottom="10dp"
-                    android:background="#80000000"
-                    android:gravity="center"
-                    android:paddingStart="8dp"
-                    android:paddingEnd="8dp"
-                    android:paddingTop="2dp"
-                    android:paddingBottom="2dp"
-                    android:text=""
-                    android:textColor="#FFFFFFFF"
-                    android:textSize="12sp" />
-            </FrameLayout>
-        </LinearLayout>
+        <include layout="@layout/home_dashboard" />
     </FrameLayout>
 
     <!-- ============== 通用弹窗遮罩 ============== -->

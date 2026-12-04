@@ -8,10 +8,13 @@ import android.net.Uri
 import android.util.AttributeSet
 import android.util.Log
 import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.TextView
+import com.local.ktv.R
 import tv.danmaku.ijk.media.player.IMediaPlayer
 import tv.danmaku.ijk.media.player.IjkMediaPlayer
 import tv.danmaku.ijk.media.player.misc.ITrackInfo
@@ -29,6 +32,10 @@ class KtvVideoView @JvmOverloads constructor(
     private val surfaceView = KtvSurfaceView(context)
     private var engine: KtvPlaybackEngine? = null
     private var surfaceCallback: SurfaceHolder.Callback? = null
+    private var homePreview: View? = null
+    private var homePreviewEnabled = false
+    private var homePreviewText = "点首歌开始"
+    private var videoFrameRendered = false
 
     init {
         setBackgroundColor(Color.BLACK)
@@ -40,6 +47,33 @@ class KtvVideoView @JvmOverloads constructor(
 
     fun bind(engine: KtvPlaybackEngine) {
         this.engine = engine
+    }
+
+    fun setHomePreview(enabled: Boolean) {
+        if (homePreviewEnabled == enabled) return
+        homePreviewEnabled = enabled
+        if (enabled && homePreview == null) {
+            val preview = LayoutInflater.from(context).inflate(R.layout.home_video_idle, this, false)
+            preview.findViewById<TextView>(R.id.home_preview_message).text = homePreviewText
+            addView(preview)
+            homePreview = preview
+        }
+        updateHomePreviewVisibility()
+    }
+
+    fun setHomePreviewText(text: String) {
+        if (homePreviewText == text) return
+        homePreviewText = text
+        homePreview?.findViewById<TextView>(R.id.home_preview_message)?.text = text
+    }
+
+    internal fun setVideoFrameRendered(rendered: Boolean) {
+        videoFrameRendered = rendered
+        updateHomePreviewVisibility()
+    }
+
+    private fun updateHomePreviewVisibility() {
+        homePreview?.visibility = if (homePreviewEnabled && !videoFrameRendered) View.VISIBLE else View.GONE
     }
 
     fun setMediaOverlay(enabled: Boolean) {
@@ -173,6 +207,7 @@ class KtvPlaybackEngine(context: Context) {
     fun setVideoUri(uri: Uri) {
         prepared = false
         startWhenPrepared = false
+        targetView?.setVideoFrameRendered(false)
         Log.i(TAG, "setVideoUri uri=$uri surface=${targetView?.currentHolder()?.surface?.isValid == true}")
         val ijk = ensureIjkPlayer()
         if (ijk != null) {
@@ -236,6 +271,7 @@ class KtvPlaybackEngine(context: Context) {
     fun stop() {
         startWhenPrepared = false
         prepared = false
+        targetView?.setVideoFrameRendered(false)
         runCatching { ijkPlayer?.stop() }
     }
 
@@ -322,6 +358,7 @@ class KtvPlaybackEngine(context: Context) {
     fun release() {
         startWhenPrepared = false
         prepared = false
+        targetView?.setVideoFrameRendered(false)
         releaseIjk()
         targetView = null
     }
@@ -384,9 +421,19 @@ class KtvPlaybackEngine(context: Context) {
             videoHeight = height
             targetView?.updateVideoSize(width, height)
         }
-        player.setOnCompletionListener { completionListener?.onCompletion(null) }
+        player.setOnInfoListener { _, what, _ ->
+            if (what == IMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                targetView?.setVideoFrameRendered(true)
+            }
+            false
+        }
+        player.setOnCompletionListener {
+            targetView?.setVideoFrameRendered(false)
+            completionListener?.onCompletion(null)
+        }
         player.setOnErrorListener { _, what, extra ->
             prepared = false
+            targetView?.setVideoFrameRendered(false)
             Log.e(TAG, "onError what=$what extra=$extra")
             errorListener?.onError(null, what, extra) ?: true
         }

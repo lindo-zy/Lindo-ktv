@@ -45,7 +45,6 @@ import android.view.View
 import android.view.View.OnFocusChangeListener
 import android.view.View.OnTouchListener
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
@@ -63,7 +62,6 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.SeekBar.OnSeekBarChangeListener
-import android.widget.Space
 import android.widget.TextView
 import android.widget.TextView.OnEditorActionListener
 import android.widget.Toast
@@ -71,6 +69,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.widget.ImageViewCompat
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -403,21 +402,6 @@ class MainActivity : AppCompatActivity() {
             "song=${currentSong?.let(::stableId)} playing=$playWhenPrepared full=$isFullScreen")
         if (eligible) {
             showFullScreenPlayer()
-        }
-    }
-    private var homeBannerIndex = 0
-    // 与金调 KTV 一致仅 3 张: 新歌榜 / 戏曲 / 广场舞。
-    private val homeBanners = intArrayOf(
-        R.drawable.home_banner_0,
-        R.drawable.home_banner_1,
-        R.drawable.home_banner_2,
-    )
-    private val homeBannerRunnable = object : Runnable {
-        override fun run() {
-            homeBannerIndex = (homeBannerIndex + 1) % homeBanners.size
-            homePosterView?.setBackgroundResource(homeBanners[homeBannerIndex])
-            textPosterPage?.text = "${homeBannerIndex + 1}/${homeBanners.size}"
-            main.postDelayed(this, 5000L)
         }
     }
     private var originalVocal = true
@@ -754,7 +738,6 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         io.shutdownNow()
         main.removeCallbacks(lyricTicker)
-        main.removeCallbacks(homeBannerRunnable)
         main.removeCallbacks(autoFullscreenRunnable)
         main.removeCallbacks(remoteNetworkMonitor)
         KtvNetworkMonitor.stop()
@@ -888,7 +871,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
         findViewById<LinearLayout?>(R.id.main_layout)?.setPadding(dp(12), dp(10), dp(12), dp(8))
-        findViewById<LinearLayout?>(R.id.home_layout)?.setPadding(dp(12), dp(10), dp(12), dp(8))
+        findViewById<LinearLayout?>(R.id.home_layout)?.setPadding(dp(12), dp(8), dp(12), dp(8))
+        findViewById<View?>(R.id.home_playback_column)?.let { column ->
+            (column.layoutParams as LinearLayout.LayoutParams).apply {
+                marginEnd = dp(10)
+                column.layoutParams = this
+            }
+        }
         findViewById<LinearLayout?>(R.id.left_column)?.let { left ->
             val desiredWidthDp = (widthDp * 0.34f).toInt().coerceIn(230, 340)
             left.layoutParams = left.layoutParams.apply { width = dp(desiredWidthDp) }
@@ -901,122 +890,15 @@ class MainActivity : AppCompatActivity() {
             R.id.home_card_regular, R.id.home_card_favorite, R.id.home_card_category,
             R.id.home_card_rank, R.id.home_card_song, R.id.home_card_singer, R.id.home_card_local,
         ).forEach { id ->
-            findViewById<TextView?>(id)?.apply { textSize = 15f; setPadding(dp(8), dp(8), dp(8), dp(8)) }
+            findViewById<TextView?>(id)?.apply {
+                textSize = 14f
+                compoundDrawablePadding = dp(5)
+                setPadding(dp(8), 0, dp(6), 0)
+            }
         }
     }
 
     private fun chromeBarHeight(): Int = dp(if (compactUi) 52 else 64)
-
-    /**
-     * 首页视频窗锁定 16:9（全分辨率/屏幕尺寸自适应）。
-     *
-     * 背景: 首页左列宽度由 layout_weight、高度由剩余空间决定，XML 里没有任何比例约束，
-     * 不同分辨率/密度下窗体比例会漂移（实测窄屏设备 2.34:1、TV 1.21:1），而 MV 画面是
-     * 16:9 —— 画面填不满窗体，左右(或上下)出现大块黑边，与卡片行/中列宽度互相错位。
-     *
-     * 做法（纯运行时计算，不写死任何 dp）:
-     *   1. 可用高度 = 列高 - 卡片行高 - 列间距；
-     *   2. 目标宽度 = 可用高度 × 16/9，上限为行宽的 62%（避免挤占中列/海报列）；
-     *   3. 左列宽度改为固定目标宽（剩余宽度按权重还给中列/海报列）；
-     *   4. 容器高度 = 目标宽 × 9/16；若受上限约束导致高度有富余，用 spacer 吸收，
-     *      卡片行保持贴底，与中列/海报列底边对齐。
-     * 通过 GlobalLayout 监听挂载，布局变化（首次布局/切页返回/旋转）时自动重算，
-     * 目标值已满足时不做任何改动，不会引发布局抖动。
-     */
-    private var homeAspectSpacer: View? = null
-
-    private fun applyHomePlayerAspect() {
-        val host = findViewById<FrameLayout?>(R.id.home_player_container) ?: return
-        val column = host.parent as? LinearLayout ?: return
-        val row = column.parent as? LinearLayout ?: return
-        if (column.childCount < 2 || column.visibility != View.VISIBLE) return
-        if (column.width <= 0 || column.height <= 0 || row.width <= 0) return
-        val cards = column.getChildAt(column.childCount - 1)
-        val hostLp = host.layoutParams as? LinearLayout.LayoutParams ?: return
-        val colLp = column.layoutParams as? LinearLayout.LayoutParams ?: return
-        val gap = hostLp.bottomMargin.takeIf { it > 0 } ?: dp(8)
-        val cardsH = if (cards.visibility == View.GONE) 0 else cards.height
-        val availH = column.height - cardsH - gap
-        if (availH <= 0) return
-        val rowInner = row.width - row.paddingLeft - row.paddingRight
-        val capW = ((rowInner - colLp.leftMargin - colLp.rightMargin) * 0.62f).toInt()
-        val targetW = ((availH * 16f) / 9f).toInt().coerceIn(dp(120), capW.coerceAtLeast(dp(120)))
-        val targetH = ((targetW * 9f) / 16f).toInt()
-        val tolerance = dp(2)
-        if (colLp.weight != 0f || kotlin.math.abs(colLp.width - targetW) > tolerance) {
-            colLp.weight = 0f
-            colLp.width = targetW
-            column.layoutParams = colLp
-        }
-        if (hostLp.weight != 0f || kotlin.math.abs(hostLp.height - targetH) > tolerance) {
-            hostLp.weight = 0f
-            hostLp.height = targetH
-            host.layoutParams = hostLp
-        }
-        val spacerH = availH - targetH
-        val spacer = homeAspectSpacer
-        if (spacerH > tolerance) {
-            if (spacer == null) {
-                val created = Space(this)
-                column.addView(
-                    created,
-                    column.indexOfChild(cards),
-                    LinearLayout.LayoutParams(0, 0, 1f),
-                )
-                homeAspectSpacer = created
-            }
-        } else if (spacer != null) {
-            column.removeView(spacer)
-            homeAspectSpacer = null
-        }
-    }
-
-    /** 在首页列上挂布局监听，驱动 [applyHomePlayerAspect] 自适应。 */
-    private fun installHomePlayerAspectGuard() {
-        val host = findViewById<FrameLayout?>(R.id.home_player_container) ?: return
-        val column = host.parent as? View ?: return
-        column.viewTreeObserver.addOnGlobalLayoutListener(
-            object : ViewTreeObserver.OnGlobalLayoutListener {
-                override fun onGlobalLayout() {
-                    runCatching { applyHomePlayerAspect() }
-                        .onFailure { Log.w(TAG, "home player aspect failed", it) }
-                    runCatching { applyHomeBottomCardsScale() }
-                        .onFailure { Log.w(TAG, "home bottom cards scale failed", it) }
-                }
-            },
-        )
-    }
-
-    /**
-     * 首页底部三卡(常唱/收藏/分类)与右列卡片同高自适应：
-     * 行高直接取右列卡片(home_card_rank)的实际渲染高度，配图占满卡高、
-     * 字号按卡高等比缩放 —— 无论分辨率/密度如何，左右两侧视觉一致。
-     */
-    private fun applyHomeBottomCardsScale() {
-        val row = findViewById<LinearLayout?>(R.id.home_bottom_cards_row) ?: return
-        val ref = findViewById<View?>(R.id.home_card_rank) ?: return
-        if (row.visibility != View.VISIBLE || ref.height <= 0 || row.height <= 0) return
-        val target = ref.height
-        if (target > 0 && kotlin.math.abs(row.layoutParams.height - target) > dp(2)) {
-            row.layoutParams = row.layoutParams.apply { height = target }
-        }
-        val artSize = (target - dp(16)).coerceAtLeast(dp(26))
-        val labelSp = target / resources.displayMetrics.density * 0.24f
-        mapOf(
-            R.id.home_card_regular to R.drawable.home_art_regular,
-            R.id.home_card_favorite to R.drawable.home_art_favorite,
-            R.id.home_card_category to R.drawable.home_art_category,
-        ).forEach { (viewId, artRes) ->
-            findViewById<TextView?>(viewId)?.apply {
-                val art = AppCompatResources.getDrawable(context, artRes)?.mutate() ?: return@apply
-                art.setBounds(0, 0, artSize, artSize)
-                setCompoundDrawablesRelative(null, null, art, null)
-                compoundDrawablePadding = dp(8)
-                textSize = labelSp
-                setPadding(dp(14), dp(6), dp(10), dp(6))
-            }
-        }
-    }
 
     private fun buildShell() {
         val root = FrameLayout(this)
@@ -2611,10 +2493,7 @@ class MainActivity : AppCompatActivity() {
         fullScreenContainer!!.setOnClickListener(null)
         fullScreenContainer!!.setVisibility(View.GONE)
         isFullScreen = false
-        playerReturnHost?.let {
-            activePlayerHost = it
-            applyPlayerBounds(it)
-        }
+        movePlayerToHost(activePlayerHost ?: playerReturnHost)
         playerReturnSurface = null
         playerReturnHost = null
         fullScreenPauseText = null
@@ -6959,7 +6838,7 @@ class MainActivity : AppCompatActivity() {
     /** 底栏退出  */
     private var btnBottomExit: TextView? = null
 
-    /** 首页 3 列布局根  */
+    /** 首页布局 */
     private var homeLayout: LinearLayout? = null
 
     /** 首页视频窗口  */
@@ -6968,10 +6847,9 @@ class MainActivity : AppCompatActivity() {
     /** 首页视频标题  */
     private var homePlayerTitle: TextView? = null
 
-    /** 首页视频歌手  */
-    private var homePlayerSinger: TextView? = null
+    private var homePlayerNext: TextView? = null
 
-    /** 首页4个分类卡片  */
+    /** 首页点歌入口 */
     private var homeCardRank: TextView? = null
     private var homeCardSong: TextView? = null
     private var homeCardSinger: TextView? = null
@@ -6980,9 +6858,7 @@ class MainActivity : AppCompatActivity() {
     private var homeCardFavorite: TextView? = null
     private var homeCardCategory: TextView? = null
 
-    /** 新歌榜海报分页  */
-    private var textPosterPage: TextView? = null
-    private var homePosterView: View? = null
+    private var homeShortcutNew: TextView? = null
 
     /** 当前歌曲顶部提示(用于子页面左列)  */
     private var textCurrentSongTip: TextView? = null
@@ -7157,7 +7033,6 @@ class MainActivity : AppCompatActivity() {
         playerLayerRoot = findViewById(R.id.layout_root)
         homePlayerHost = findViewById(R.id.home_player_container)
         subPagePlayerHost = findViewById(R.id.player_container)
-        installHomePlayerAspectGuard()
         textDownloadSpeed = findViewById<TextView?>(R.id.text_download_speed)
         downloadProgressContainer = findViewById<LinearLayout?>(R.id.download_progress_container)
         textDownloadStatus = findViewById<TextView?>(R.id.text_download_status)
@@ -7212,11 +7087,10 @@ class MainActivity : AppCompatActivity() {
         btnBottomSettings = findViewById<TextView?>(R.id.btn_bottom_settings)
         btnBottomExit = findViewById<TextView?>(R.id.btn_bottom_exit)
 
-        // ===== 首页 3 列布局 =====
+        // ===== 首页 =====
         homeLayout = findViewById<LinearLayout?>(R.id.home_layout)
-        val homeVideoPlaceholder = findViewById<KtvVideoView?>(R.id.home_video_background)
         homePlayerTitle = findViewById<TextView?>(R.id.home_player_song_title)
-        homePlayerSinger = findViewById<TextView?>(R.id.home_player_song_singer)
+        homePlayerNext = findViewById(R.id.home_player_next)
         homeCardRank = findViewById<TextView?>(R.id.home_card_rank)
         homeCardSong = findViewById<TextView?>(R.id.home_card_song)
         homeCardSinger = findViewById<TextView?>(R.id.home_card_singer)
@@ -7224,24 +7098,24 @@ class MainActivity : AppCompatActivity() {
         homeCardRegular = findViewById<TextView?>(R.id.home_card_regular)
         homeCardFavorite = findViewById<TextView?>(R.id.home_card_favorite)
         homeCardCategory = findViewById<TextView?>(R.id.home_card_category)
-        // 首页底部三卡(常唱/收藏/分类): 渐变底 + 右侧独立配图，替代整张被
-        // 拉伸变形的 webp 背景；配图尺寸随屏幕密度/紧凑模式自适应。
-        run {
-            val artSize = dp(if (compactUi) 34 else 44)
-            mapOf(
-                R.id.home_card_regular to R.drawable.home_art_regular,
-                R.id.home_card_favorite to R.drawable.home_art_favorite,
-                R.id.home_card_category to R.drawable.home_art_category,
-            ).forEach { (viewId, artRes) ->
-                findViewById<TextView?>(viewId)?.apply {
-                    val art = AppCompatResources.getDrawable(context, artRes)?.mutate() ?: return@apply
-                    art.setBounds(0, 0, artSize, artSize)
-                    setCompoundDrawablesRelative(null, null, art, null)
-                    compoundDrawablePadding = dp(6)
-                }
-            }
+        homeShortcutNew = findViewById(R.id.home_shortcut_new)
+        listOf(
+            homeCardSong to R.drawable.ott_ic_search,
+            homeCardSinger to R.drawable.ott_ic_ctrl_music_origin,
+            homeCardRank to R.drawable.ott_ic_playing,
+            homeCardCategory to R.drawable.ott_ic_tab_language,
+            homeCardLocal to R.drawable.ott_ic_udisk_play,
+            homeCardFavorite to R.drawable.ott_ic_favorite,
+        ).forEach { (card, icon) ->
+            card ?: return@forEach
+            if (resources.configuration.screenWidthDp < 540) return@forEach
+            val drawable = AppCompatResources.getDrawable(this, icon) ?: return@forEach
+            val art = DrawableCompat.wrap(drawable).mutate()
+            DrawableCompat.setTint(art, ContextCompat.getColor(this, R.color.home_secondary_ink))
+            val size = dp(if (compactUi) 16 else 22)
+            art.setBounds(0, 0, size, size)
+            card.setCompoundDrawablesRelative(art, null, null, null)
         }
-        textPosterPage = findViewById<TextView?>(R.id.text_poster_page)
 
         // ===== 子页面外壳 =====
         textCurrentSongTip = findViewById<TextView?>(R.id.text_current_song_tip)
@@ -7273,35 +7147,32 @@ class MainActivity : AppCompatActivity() {
         if (btnBottomExit != null) btnBottomExit!!.setOnClickListener(View.OnClickListener { v: View? -> showExitDialog() })
 
         // 设置首页4个分类卡片点击事件
-        if (homeCardRank != null) homeCardRank!!.setOnClickListener(View.OnClickListener { v: View? -> loadHotSongs() })
+        if (homeCardRank != null) homeCardRank!!.setOnClickListener { openHomeCatalog { loadHotSongs() } }
         if (homeCardSong != null) homeCardSong!!.setOnClickListener(View.OnClickListener { v: View? -> showSearchPage() })
-        if (homeCardSinger != null) homeCardSinger!!.setOnClickListener(View.OnClickListener { v: View? -> loadSingers() })
+        if (homeCardSinger != null) homeCardSinger!!.setOnClickListener { openHomeCatalog { loadSingers() } }
         if (homeCardLocal != null) homeCardLocal!!.setOnClickListener(View.OnClickListener { v: View? -> showLocalPage() })
         if (homeCardRegular != null) homeCardRegular!!.setOnClickListener(View.OnClickListener { v: View? -> loadSangHistory() })
         if (homeCardFavorite != null) homeCardFavorite!!.setOnClickListener(View.OnClickListener { v: View? -> loadFavorites() })
-        if (homeCardCategory != null) homeCardCategory!!.setOnClickListener(View.OnClickListener { v: View? -> loadCategoryPlaylists() })
-        val homePoster = findViewById<View?>(R.id.home_poster_container)
-        homePosterView = homePoster
-        textPosterPage?.text = "1/${homeBanners.size}"
-        main.removeCallbacks(homeBannerRunnable)
-        main.postDelayed(homeBannerRunnable, 5000L)
-        if (homePoster != null) homePoster.setOnClickListener(View.OnClickListener { v: View? -> openHomeBannerTarget(homeBannerIndex) })
-        // 原版始终保留同一个视频窗口，仅在首页、子页和全屏间调整边界。
-        // 两个 XML View 只用于提供精确的布局锚点，避免页面操作重建解码 Surface。
-        homeVideoPlaceholder?.visibility = View.GONE
+        if (homeCardCategory != null) homeCardCategory!!.setOnClickListener { openHomeCatalog { loadCategoryPlaylists() } }
+        homeShortcutNew?.setOnClickListener { openHomeCatalog { loadHotSongs("新歌榜") } }
+
+        // 共享播放器依照首页和子页的宿主布局定位，避免因切页重建解码 Surface。
         subPageVideoPlaceholder?.visibility = View.GONE
         val persistentVideo = KtvVideoView(this).apply {
-            setOnClickListener {
-                if (isFullScreen) exitFullScreenPlayer() else showFullScreenPlayer()
-            }
+            setOnClickListener { openPlayerPreview() }
+            isFocusable = false
         }
         // 视频层本身也是表面型 View, 只做点击进入/退出全屏, 不要焦点填充。
-        TvFocusStyler.suppressFill(persistentVideo)
+        TvFocusStyler.suppressFill(persistentVideo, focusable = false)
         val root = playerLayerRoot
         if (root != null) {
             val maskIndex = root.indexOfChild(findViewById<View>(R.id.mask))
             val insertionIndex = if (maskIndex >= 0) maskIndex else root.childCount
             root.addView(persistentVideo, insertionIndex, FrameLayout.LayoutParams(1, 1))
+            root.viewTreeObserver.addOnPreDrawListener {
+                val host = activePlayerHost
+                isFullScreen || host == null || !applyPlayerBounds(host)
+            }
             playerFocusBorder = View(this).apply {
                 setBackgroundResource(R.drawable.bg_player_focus)
                 isClickable = false
@@ -7344,7 +7215,7 @@ class MainActivity : AppCompatActivity() {
                 setBackgroundColor(Color.TRANSPARENT)
                 isClickable = true
                 isFocusable = false
-                setOnClickListener { showFullScreenPlayer() }
+                setOnClickListener { openPlayerPreview() }
                 UiCompat.setElevation(this, dp(10).toFloat())
                 // 这层铺满播放画面且浮在最上层: 一旦被套上焦点/按下填充,
                 // 触摸就会把整块播放画面刷成纯色(遮罩层), 必须显式排除。
@@ -7361,7 +7232,7 @@ class MainActivity : AppCompatActivity() {
         listOfNotNull(homePlayerHost, subPagePlayerHost).forEach(::bindPlayerHostFocus)
         // The persistent video surface sits above its placeholder; forward touch entry to full screen too.
         persistentVideo.setOnTouchListener { _, event ->
-            if (event.action == MotionEvent.ACTION_UP) showFullScreenPlayer()
+            if (event.action == MotionEvent.ACTION_UP) openPlayerPreview()
             true
         }
 
@@ -7394,12 +7265,9 @@ class MainActivity : AppCompatActivity() {
             btnTopSearch, btnTopOrder, btnTopVocal, btnTopNext, btnTopPause, btnTopReplay, btnTopTone,
             btnBottomGuess, btnBottomMobileOrder, btnBottomSettings, btnBottomExit, btnBack, btnPrevPage, btnNextPage,
             homeCardRank, homeCardSong, homeCardSinger, homeCardLocal, homeCardRegular,
-            homeCardFavorite, homeCardCategory,
+            homeCardFavorite, homeCardCategory, homeShortcutNew,
         ).forEach(::installPressFeedback)
-        // 播放画面宿主/海报是「表面型」View: 不能套焦点/按下填充,
-        // 否则触摸一次就会用纯色层盖住整个播放画面或海报(见 TvFocusStyler.suppressFill)。
-        listOfNotNull(homePlayerHost, subPagePlayerHost, homePoster).forEach(TvFocusStyler::suppressFill)
-        (homePoster as? FrameLayout)?.foreground = ContextCompat.getDrawable(this, R.drawable.bg_player_focus)
+        listOfNotNull(homePlayerHost, subPagePlayerHost).forEach(TvFocusStyler::suppressFill)
         configureTvFocusNavigation()
         prepareTvFocusableTree(window.decorView)
 
@@ -7467,7 +7335,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 首页 - 仿原版3列布局(视频+4卡片+新歌榜海报)
+     * 首页 - 左侧播放区与右侧点歌入口
      */
     private fun showHomePage() {
         if (!restoringFocusRoute) focusReturnStack.clear()
@@ -7479,17 +7347,19 @@ class MainActivity : AppCompatActivity() {
         currentCategoryIndex = -1
         clearHomeFocusTransition()
         updateCategories()
-        // 隐藏子页面外壳,显示首页 3 列
+        // 隐藏子页面外壳，显示首页
         val shell = findViewById<View?>(R.id.main_layout)
         if (shell != null) shell.setVisibility(View.GONE)
         topBar?.apply {
             visibility = View.VISIBLE
             translationY = 0f
-            setBackgroundResource(R.drawable.bg_top_bar)
+            setBackgroundColor(Color.TRANSPARENT)
         }
+        bottomBar?.setBackgroundColor(Color.TRANSPARENT)
         textLogo?.visibility = View.VISIBLE
-        topBrandName?.visibility = View.VISIBLE
-        btnTopSearch?.visibility = View.VISIBLE
+        val showSearchInHeader = !compactUi || resources.configuration.screenWidthDp >= 760
+        topBrandName?.visibility = if (showSearchInHeader) View.VISIBLE else View.GONE
+        btnTopSearch?.visibility = if (showSearchInHeader) View.VISIBLE else View.GONE
         // 恢复首页顶栏: 弹性占位放回，控制按钮仍靠右。
         findViewById<View?>(R.id.top_bar_spacer)?.visibility = View.VISIBLE
         findViewById<View?>(R.id.sub_controls_spacer)?.visibility = View.VISIBLE
@@ -7575,66 +7445,74 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun movePlayerToHost(host: View?) {
-        if (host == null || isFullScreen) return
+        if (host == null) return
         activePlayerHost = host
-        host.post { applyPlayerBounds(host) }
+        if (!isFullScreen) playerLayerRoot?.invalidate()
+    }
+
+    private fun openHomeCatalog(action: () -> Unit) {
+        when {
+            library.muse.isAvailable() -> action()
+            databaseBootstrapRunning || databaseOperationRunning -> toast("曲库正在处理，请稍候")
+            else -> showDatabaseInstallPrompt()
+        }
+    }
+
+    private fun openPlayerPreview() {
+        when {
+            isFullScreen -> exitFullScreenPlayer()
+            activePlayerHost === homePlayerHost && currentSong == null -> showSearchPage()
+            else -> showFullScreenPlayer()
+        }
     }
 
     private fun bindPlayerHostFocus(host: View) {
+        host.contentDescription = "播放窗口"
         host.isClickable = true
         host.isFocusable = true
         host.isFocusableInTouchMode = false
-        host.setOnClickListener { showFullScreenPlayer() }
+        host.setOnClickListener { openPlayerPreview() }
         host.setOnFocusChangeListener { _, hasFocus ->
             playerFocusBorder?.apply {
                 isActivated = hasFocus
                 visibility = if (hasFocus && !isFullScreen) View.VISIBLE else View.GONE
             }
-            if (hasFocus && !isFullScreen) {
-                activePlayerHost = host
-                applyPlayerBounds(host)
-            }
+            if (hasFocus) movePlayerToHost(host)
         }
     }
 
-    private fun applyPlayerBounds(host: View) {
-        val root = playerLayerRoot ?: return
-        val video = player ?: return
-        if (host.width <= 0 || host.height <= 0 || host.visibility != View.VISIBLE) return
-        val rootLocation = IntArray(2)
-        val hostLocation = IntArray(2)
-        root.getLocationInWindow(rootLocation)
-        host.getLocationInWindow(hostLocation)
-        val params = (video.layoutParams as? FrameLayout.LayoutParams)
-            ?: FrameLayout.LayoutParams(host.width, host.height)
-        params.width = host.width
-        params.height = host.height
-        params.leftMargin = hostLocation[0] - rootLocation[0]
-        params.topMargin = hostLocation[1] - rootLocation[1]
-        video.layoutParams = params
+    private val playerRootLocation = IntArray(2)
+    private val playerHostLocation = IntArray(2)
+
+    /** Returns true when the current traversal needs to wait for the new bounds. */
+    private fun applyPlayerBounds(host: View): Boolean {
+        val root = playerLayerRoot ?: return false
+        val video = player ?: return false
+        if (!host.isShown || host.width <= 0 || host.height <= 0) return false
+        root.getLocationInWindow(playerRootLocation)
+        host.getLocationInWindow(playerHostLocation)
+        val left = playerHostLocation[0] - playerRootLocation[0]
+        val top = playerHostLocation[1] - playerRootLocation[1]
+        val params = video.layoutParams as FrameLayout.LayoutParams
+        val changed = params.width != host.width || params.height != host.height ||
+            params.leftMargin != left || params.topMargin != top
+        if (changed) {
+            listOfNotNull(video, playerFocusBorder, playerTouchOverlay).forEach { layer ->
+                (layer.layoutParams as FrameLayout.LayoutParams).apply {
+                    width = host.width
+                    height = host.height
+                    leftMargin = left
+                    topMargin = top
+                    layer.layoutParams = this
+                }
+            }
+            updatePlaybackNoticeBounds()
+        }
+        video.setHomePreview(host === homePlayerHost)
         video.visibility = View.VISIBLE
-        playerFocusBorder?.let { border ->
-            val borderParams = (border.layoutParams as? FrameLayout.LayoutParams)
-                ?: FrameLayout.LayoutParams(host.width, host.height)
-            borderParams.width = host.width
-            borderParams.height = host.height
-            borderParams.leftMargin = params.leftMargin
-            borderParams.topMargin = params.topMargin
-            border.layoutParams = borderParams
-            border.isActivated = host.hasFocus()
-            border.visibility = if (host.hasFocus() && !isFullScreen) View.VISIBLE else View.GONE
-        }
-        playerTouchOverlay?.let { overlay ->
-            val overlayParams = (overlay.layoutParams as? FrameLayout.LayoutParams)
-                ?: FrameLayout.LayoutParams(host.width, host.height)
-            overlayParams.width = host.width
-            overlayParams.height = host.height
-            overlayParams.leftMargin = params.leftMargin
-            overlayParams.topMargin = params.topMargin
-            overlay.layoutParams = overlayParams
-            overlay.visibility = if (isFullScreen) View.GONE else View.VISIBLE
-        }
-        updatePlaybackNoticeBounds()
+        playerFocusBorder?.visibility = if (host.hasFocus()) View.VISIBLE else View.GONE
+        playerTouchOverlay?.visibility = View.VISIBLE
+        return changed
     }
 
     private fun expandPlayerToFullScreen() {
@@ -7647,6 +7525,7 @@ class MainActivity : AppCompatActivity() {
         params.leftMargin = 0
         params.topMargin = 0
         video.layoutParams = params
+        video.setHomePreview(false)
         playerFocusBorder?.visibility = View.GONE
         video.bringToFront()
         songIntroNotice?.bringToFront()
@@ -7756,9 +7635,15 @@ class MainActivity : AppCompatActivity() {
         val nowNext = nowNextText()
         val combined = nowNext.combined()
         if (fullScreenSongInfo?.text?.toString() != combined) fullScreenSongInfo?.text = combined
-        if (homePlayerTitle?.text?.toString() != combined) homePlayerTitle?.text = combined
+        if (homePlayerTitle?.text?.toString() != nowNext.current) homePlayerTitle?.text = nowNext.current
+        val next = "下一首 · ${nowNext.next}"
+        if (homePlayerNext?.text?.toString() != next) homePlayerNext?.text = next
+        homeVideo?.setHomePreviewText(when {
+            currentSong == null -> "点首歌开始"
+            playbackPreparing -> "正在准备播放"
+            else -> "暂无视频画面"
+        })
         val singer = currentSong?.singer.orEmpty()
-        if (homePlayerSinger?.text?.toString() != singer) homePlayerSinger?.setText(singer)
         val title = currentSong?.title ?: "未播放"
         if (playerSongTitle?.text?.toString() != title) playerSongTitle?.setText(title)
         if (playerSongSinger?.text?.toString() != singer) playerSongSinger?.setText(singer)
@@ -8109,56 +7994,31 @@ class MainActivity : AppCompatActivity() {
 
     private fun configureTvFocusNavigation() {
         btnTopSearch?.nextFocusDownId = R.id.home_player_container
-        btnTopOrder?.nextFocusDownId = R.id.home_card_rank
-        btnTopVocal?.nextFocusDownId = R.id.home_card_rank
-        btnTopNext?.nextFocusDownId = R.id.home_card_rank
-        btnTopPause?.nextFocusDownId = R.id.home_card_rank
-        btnTopReplay?.nextFocusDownId = R.id.home_poster_container
-        btnTopTone?.nextFocusDownId = R.id.home_poster_container
+        listOfNotNull(btnTopOrder, btnTopVocal, btnTopNext, btnTopPause, btnTopReplay, btnTopTone).forEach {
+            it.nextFocusDownId = R.id.home_card_song
+        }
 
-        homePlayerHost?.nextFocusUpId = R.id.btn_top_search
-        homePlayerHost?.nextFocusDownId = R.id.home_card_regular
-        homePlayerHost?.nextFocusRightId = R.id.home_card_rank
+        fun route(view: View?, up: Int, down: Int, left: Int = View.NO_ID, right: Int = View.NO_ID) {
+            view?.nextFocusUpId = up
+            view?.nextFocusDownId = down
+            view?.nextFocusLeftId = left
+            view?.nextFocusRightId = right
+        }
 
-        homeCardRank?.nextFocusUpId = R.id.btn_top_pause
-        homeCardRank?.nextFocusLeftId = R.id.home_player_container
-        homeCardRank?.nextFocusDownId = R.id.home_card_song
-        homeCardRank?.nextFocusRightId = R.id.home_poster_container
-        homeCardSong?.nextFocusUpId = R.id.home_card_rank
-        homeCardSong?.nextFocusDownId = R.id.home_card_singer
-        homeCardSong?.nextFocusRightId = R.id.home_poster_container
-        homeCardSinger?.nextFocusUpId = R.id.home_card_song
-        homeCardSinger?.nextFocusDownId = R.id.home_card_local
-        homeCardSinger?.nextFocusRightId = R.id.home_poster_container
-        homeCardLocal?.nextFocusUpId = R.id.home_card_singer
-        homeCardLocal?.nextFocusLeftId = R.id.home_card_category
-        homeCardLocal?.nextFocusDownId = R.id.btn_bottom_settings
-        homeCardLocal?.nextFocusRightId = R.id.home_poster_container
-        homeCardRegular?.nextFocusUpId = R.id.home_player_container
-        homeCardRegular?.nextFocusRightId = R.id.home_card_favorite
-        homeCardRegular?.nextFocusDownId = R.id.btn_bottom_guess
-        homeCardFavorite?.nextFocusUpId = R.id.btn_top_search
-        homeCardFavorite?.nextFocusLeftId = R.id.home_card_regular
-        homeCardFavorite?.nextFocusRightId = R.id.home_card_category
-        homeCardFavorite?.nextFocusDownId = R.id.btn_bottom_guess
-        homeCardCategory?.nextFocusUpId = R.id.home_card_rank
-        homeCardCategory?.nextFocusLeftId = R.id.home_card_favorite
-        homeCardCategory?.nextFocusRightId = R.id.home_card_local
-        homeCardCategory?.nextFocusDownId = R.id.btn_bottom_settings
-        homePosterView?.nextFocusUpId = R.id.btn_top_tone
-        homePosterView?.nextFocusLeftId = R.id.home_card_song
-        homePosterView?.nextFocusDownId = R.id.btn_bottom_exit
-
-        btnBottomGuess?.nextFocusUpId = R.id.home_card_regular
-        btnBottomGuess?.nextFocusRightId = R.id.btn_bottom_mobile_order
-        btnBottomMobileOrder?.nextFocusUpId = R.id.home_card_local
-        btnBottomMobileOrder?.nextFocusLeftId = R.id.btn_bottom_guess
-        btnBottomMobileOrder?.nextFocusRightId = R.id.btn_bottom_settings
-        btnBottomSettings?.nextFocusUpId = R.id.home_card_local
-        btnBottomSettings?.nextFocusLeftId = R.id.btn_bottom_mobile_order
-        btnBottomSettings?.nextFocusRightId = R.id.btn_bottom_exit
-        btnBottomExit?.nextFocusUpId = R.id.home_poster_container
-        btnBottomExit?.nextFocusLeftId = R.id.btn_bottom_settings
+        val searchAbovePlayer = if (btnTopSearch?.visibility == View.VISIBLE) R.id.btn_top_search else R.id.btn_top_order
+        route(homePlayerHost, searchAbovePlayer, R.id.home_card_regular, right = R.id.home_card_song)
+        route(homeCardRegular, R.id.home_player_container, R.id.btn_bottom_guess, right = R.id.home_shortcut_new)
+        route(homeCardSong, R.id.btn_top_order, R.id.home_card_rank, R.id.home_player_container, R.id.home_card_singer)
+        route(homeCardSinger, R.id.btn_top_tone, R.id.home_card_category, R.id.home_card_song)
+        route(homeCardRank, R.id.home_card_song, R.id.home_card_local, R.id.home_player_container, R.id.home_card_category)
+        route(homeCardCategory, R.id.home_card_singer, R.id.home_card_favorite, R.id.home_card_rank)
+        route(homeCardLocal, R.id.home_card_rank, R.id.home_shortcut_new, R.id.home_player_container, R.id.home_card_favorite)
+        route(homeCardFavorite, R.id.home_card_category, R.id.home_shortcut_new, R.id.home_card_local)
+        route(homeShortcutNew, R.id.home_card_local, R.id.btn_bottom_mobile_order, R.id.home_card_regular)
+        route(btnBottomGuess, R.id.home_card_regular, View.NO_ID, right = R.id.btn_bottom_mobile_order)
+        route(btnBottomMobileOrder, R.id.home_shortcut_new, View.NO_ID, R.id.btn_bottom_guess, R.id.btn_bottom_settings)
+        route(btnBottomSettings, R.id.home_shortcut_new, View.NO_ID, R.id.btn_bottom_mobile_order, R.id.btn_bottom_exit)
+        route(btnBottomExit, R.id.home_shortcut_new, View.NO_ID, R.id.btn_bottom_settings)
     }
 
     private fun clearHomeFocusTransition() {
@@ -8532,18 +8392,6 @@ class MainActivity : AppCompatActivity() {
         browseParam = categoryParentQuery
         browsePage = categoryParentPage
         loadCategoryPlaylistPage(categoryParentQuery)
-    }
-
-    /**
-     * 幻灯片(分类入口图)点击: 按当前轮播页跳转, 与金调 KTV 行为一致。
-     * 0=新歌榜(榜单页选中新歌榜) 1=戏曲(剧种歌单网格) 2=广场舞(聚合歌单卡片)。
-     */
-    private fun openHomeBannerTarget(index: Int) {
-        when (index % homeBanners.size) {
-            0 -> loadHotSongs("新歌榜")
-            1 -> loadTagGroupPage("戏曲")
-            else -> showKeywordPlaylistPage("广场舞")
-        }
     }
 
     /**
@@ -9789,31 +9637,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun dialogMultiChoiceGroup(
-        labels: Array<String>,
-        checked: BooleanArray,
-    ): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(20), dp(6), dp(20), dp(6))
-        labels.forEachIndexed { index, label ->
-            addView(android.widget.CheckBox(this@MainActivity).apply {
-                text = label
-                textSize = 17f
-                setTextColor(Color.WHITE)
-                isChecked = checked.getOrElse(index) { false }
-                minimumHeight = 0
-                minHeight = 0
-                setPadding(dp(8), 0, dp(14), 0)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(48),
-                )
-                setOnCheckedChangeListener { _, value -> checked[index] = value }
-                TvFocusStyler.installAction(this)
-            })
-        }
-    }
-
     private fun showScreenDialog() {
         val items = arrayOf<String>("16 : 9", "4 : 3", "全屏")
         val selected = when (screenMode) {
@@ -9885,16 +9708,6 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this).setTitle("音画同步").setView(box).setMessage("重唱或切歌后生效")
             .setNegativeButton("关闭", null)
             .setPositiveButton("确认") { _, _ -> audioDelayMs = pendingDelay; saveState() }
-            .create().showForTv()
-    }
-
-    private fun showBannerConfigDialog() {
-        val labels = arrayOf("新歌", "戏曲", "广场舞")
-        val pending = booleanArrayOf(true, true, true)
-        val choices = dialogMultiChoiceGroup(labels, pending)
-        AlertDialog.Builder(this).setTitle("轮播图配置")
-            .setView(choices)
-            .setNegativeButton("关闭", null).setPositiveButton("确认", null)
             .create().showForTv()
     }
 

@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/home_layout"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:baselineAligned="false"
+    android:orientation="horizontal"
+    android:paddingStart="36dp"
+    android:paddingTop="20dp"
+    android:paddingEnd="36dp"
+    android:paddingBottom="16dp">
+
+    <LinearLayout
+        android:id="@+id/home_playback_column"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="56"
+        android:layout_marginEnd="24dp"
+        android:orientation="vertical">
+
+        <TextView
+            style="@style/HomeSectionTitle"
+            android:text="播放" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_home_panel"
+            android:padding="2dp">
+
+            <com.local.ktv.player.HomeVideoFrame
+                android:id="@+id/home_player_container"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_gravity="center" />
+        </FrameLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_home_panel"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="8dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginEnd="10dp"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/home_player_song_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="未播放"
+                    android:textColor="@color/home_ink"
+                    android:textSize="19sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/home_player_next"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="下一首 · 无"
+                    android:textColor="@color/home_secondary_ink"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/home_card_regular"
+                style="@style/HomeShortcut"
+                android:layout_width="76dp"
+                android:layout_height="38dp"
+                android:layout_weight="0"
+                android:text="常唱" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="44"
+        android:orientation="vertical">
+
+        <TextView
+            style="@style/HomeSectionTitle"
+            android:text="点歌" />
+
+        <LinearLayout
+            style="@style/HomeTileRow">
+
+            <TextView
+                android:id="@+id/home_card_song"
+                style="@style/HomeTile"
+                android:layout_marginEnd="10dp"
+                android:text="歌名" />
+
+            <TextView
+                android:id="@+id/home_card_singer"
+                style="@style/HomeTile"
+                android:text="歌星" />
+        </LinearLayout>
+
+        <LinearLayout
+            style="@style/HomeTileRow">
+
+            <TextView
+                android:id="@+id/home_card_rank"
+                style="@style/HomeTile"
+                android:layout_marginEnd="10dp"
+                android:text="排行榜" />
+
+            <TextView
+                android:id="@+id/home_card_category"
+                style="@style/HomeTile"
+                android:text="分类" />
+        </LinearLayout>
+
+        <LinearLayout
+            style="@style/HomeTileRow">
+
+            <TextView
+                android:id="@+id/home_card_local"
+                style="@style/HomeTile"
+                android:layout_marginEnd="10dp"
+                android:text="本地歌曲" />
+
+            <TextView
+                android:id="@+id/home_card_favorite"
+                style="@style/HomeTile"
+                android:text="收藏" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/home_shortcut_new"
+            style="@style/HomeShortcut"
+            android:layout_width="match_parent"
+            android:layout_height="42dp"
+            android:layout_weight="0"
+            android:text="新歌榜" />
+    </LinearLayout>
+</LinearLayout>
