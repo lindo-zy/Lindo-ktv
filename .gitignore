@@ -9,6 +9,8 @@ app/release/
 /*.log
 /*.txt
 .codex-*
+# 本地 AI 会话记忆/工作区数据，不入库也不进开源镜像
+.workbuddy/
 captures/
 **/captures/
 *.xml.bak
