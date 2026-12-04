@@ -1,0 +1,141 @@
+"""lan-server 配置：命令行 > 环境变量 > config.json > 内置默认值。"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Optional
+
+PACKAGE_ROOT = Path(__file__).resolve().parent  # lan-server/lan_server
+SERVER_ROOT = PACKAGE_ROOT.parent               # lan-server/
+REPO_ROOT = SERVER_ROOT.parent                  # 仓库根
+
+DEFAULT_PORT = 8787
+DEFAULT_RESOLUTION = "720"
+DEFAULT_SONGS_DIR = "data/songs"
+# 歌曲源默认值与 App 内 ktv_api.js 的 CONFIG、KtvJsBridge 注入的版本号保持一致，
+# 可用环境变量 KTV_SOURCE / KTV_APP_ID / KTV_APP_KEY / KTV_SDK_KEY 覆盖。
+DEFAULT_SOURCE = "http://zk.ktv1.top:6677"
+DEFAULT_APP_ID = "d4eeacc6cec3434fbc8c41608a3056a0"
+DEFAULT_APP_KEY = "024210cba40d4385a93e6c2d3249bfb5"
+DEFAULT_SDK_KEY = "19042303a8374f67ae3fe1e25c97936f"
+DEFAULT_VER = "2.0"
+DEFAULT_VN = "4.1.3.03281430"
+# 设备序列号沿用 App 内的注册值；MAC 首次运行随机生成并保存到 data/device.json。
+DEFAULT_SN = "2d7bb4a7d7f8"
+
+
+@dataclass
+class Config:
+    db_path: Path
+    songs_dir: Path
+    port: int = DEFAULT_PORT
+    source: str = DEFAULT_SOURCE
+    resolution: str = DEFAULT_RESOLUTION
+    strict_url_check: bool = True
+    app_id: str = DEFAULT_APP_ID
+    app_key: str = DEFAULT_APP_KEY
+    sdk_key: str = DEFAULT_SDK_KEY
+    ver: str = DEFAULT_VER
+    vn: str = DEFAULT_VN
+    device_mac: str = ""
+    device_sn: str = DEFAULT_SN
+
+
+def _read_json_config() -> dict:
+    path = SERVER_ROOT / "config.json"
+    if not path.is_file():
+        return {}
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _first(*values: Optional[str]) -> Optional[str]:
+    for value in values:
+        if value is not None and str(value).strip() != "":
+            return str(value).strip()
+    return None
+
+
+def _resolve_path(value: str) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = SERVER_ROOT / path
+    return path.resolve()
+
+
+def _default_db_path() -> Path:
+    for candidate in (SERVER_ROOT / "muse.db", REPO_ROOT / "muse.db"):
+        if candidate.is_file():
+            return candidate.resolve()
+    return (REPO_ROOT / "muse.db").resolve()
+
+
+def _load_device_identity(data_dir: Path, mac: Optional[str], sn: Optional[str]) -> tuple:
+    """返回 (mac, sn)。未显式给 mac 时沿用 data/device.json 里的值，没有则生成一次。"""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    path = data_dir / "device.json"
+    saved = {}
+    if path.is_file():
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                saved = json.load(handle)
+        except (OSError, ValueError):
+            saved = {}
+    result_mac = mac or str(saved.get("mac") or "").strip() or secrets.token_hex(6)
+    result_sn = sn or str(saved.get("sn") or "").strip() or DEFAULT_SN
+    if saved.get("mac") != result_mac or saved.get("sn") != result_sn:
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({"mac": result_mac, "sn": result_sn}, handle, indent=2)
+        except OSError:
+            pass
+    return result_mac, result_sn
+
+
+def load_config(argv: Optional[List[str]] = None) -> Config:
+    raw = _read_json_config()
+    parser = argparse.ArgumentParser(
+        prog="lan_server",
+        description="麦动 KTV 局域网点歌服务：电脑端提供曲库查询与歌曲下载，电视端只做展示与播放。",
+    )
+    parser.add_argument("--db", help="曲库数据库 muse.db 路径（默认：lan-server/muse.db 或仓库根目录的 muse.db）")
+    parser.add_argument("--songs", help="歌曲仓库目录（默认：lan-server/data/songs）")
+    parser.add_argument("--port", type=int, help="HTTP 与 UDP 端口（默认 8787）")
+    parser.add_argument("--no-strict-url", action="store_true", help="不校验歌曲源返回的地址（默认拒绝广告域名和文件名不符的地址）")
+    args = parser.parse_args(argv)
+
+    db_value = _first(args.db, os.environ.get("KTV_LAN_DB"), raw.get("db"))
+    songs_value = _first(args.songs, os.environ.get("KTV_LAN_SONGS_DIR"), raw.get("songs_dir"), DEFAULT_SONGS_DIR)
+    port_value = _first(args.port, os.environ.get("KTV_LAN_PORT"), raw.get("port"))
+    strict = bool(raw.get("strict_url_check", True)) and not args.no_strict_url
+
+    data_dir = SERVER_ROOT / "data"
+    mac, sn = _load_device_identity(
+        data_dir,
+        _first(os.environ.get("KTV_MAC"), raw.get("mac")),
+        _first(os.environ.get("KTV_SN"), raw.get("sn")),
+    )
+
+    config = Config(
+        db_path=_resolve_path(db_value) if db_value else _default_db_path(),
+        songs_dir=_resolve_path(songs_value or DEFAULT_SONGS_DIR),
+        port=int(port_value) if port_value else DEFAULT_PORT,
+        source=_first(os.environ.get("KTV_SOURCE"), raw.get("source"), DEFAULT_SOURCE) or DEFAULT_SOURCE,
+        resolution=str(_first(os.environ.get("KTV_RESOLUTION"), raw.get("resolution"), DEFAULT_RESOLUTION) or DEFAULT_RESOLUTION),
+        strict_url_check=strict,
+        app_id=_first(os.environ.get("KTV_APP_ID"), raw.get("app_id"), DEFAULT_APP_ID) or DEFAULT_APP_ID,
+        app_key=_first(os.environ.get("KTV_APP_KEY"), raw.get("app_key"), DEFAULT_APP_KEY) or DEFAULT_APP_KEY,
+        sdk_key=_first(os.environ.get("KTV_SDK_KEY"), raw.get("sdk_key"), DEFAULT_SDK_KEY) or DEFAULT_SDK_KEY,
+        ver=str(_first(raw.get("ver"), DEFAULT_VER) or DEFAULT_VER),
+        vn=str(_first(raw.get("vn"), DEFAULT_VN) or DEFAULT_VN),
+        device_mac=mac,
+        device_sn=sn,
+    )
+    if not 1 <= config.port <= 65535:
+        raise SystemExit("端口必须在 1~65535 之间")
+    config.source = config.source.rstrip("/")
+    return config

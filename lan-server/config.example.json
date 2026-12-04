@@ -1,0 +1,7 @@
+{
+  "port": 8787,
+  "db": "../muse.db",
+  "songs_dir": "data/songs",
+  "resolution": "720",
+  "strict_url_check": true
+}

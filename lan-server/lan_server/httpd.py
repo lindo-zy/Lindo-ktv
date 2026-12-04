@@ -1,0 +1,360 @@
+"""HTTP 接口：曲库查询、歌曲状态与准备下载、Range 文件服务、状态页。"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import logging
+import os
+import re
+import socket
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Optional, Tuple
+
+from .catalog import Catalog, QueryError
+from .songstore import SongStore, valid_name
+
+LOG = logging.getLogger("lan_server.http")
+
+MAX_BODY_BYTES = 1 << 20
+FILE_CHUNK = 256 * 1024
+CONTENT_TYPES = {
+    ".ts": "video/mp2t",
+    ".ls": "video/mp2t",
+    ".mp4": "video/mp4",
+    ".mkv": "video/x-matroska",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+}
+
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+class RangeNotSatisfiable(Exception):
+    pass
+
+
+def parse_range(header: Optional[str], size: int) -> Optional[Tuple[int, int]]:
+    """解析单段 Range，返回 [start, end] 闭区间；没有或语法不对返回 None（按整文件处理）。"""
+    if not header:
+        return None
+    match = _RANGE_RE.match(header.strip())
+    if not match:
+        return None
+    start_text, end_text = match.group(1), match.group(2)
+    if start_text == "" and end_text == "":
+        return None
+    if start_text == "":
+        length = int(end_text)
+        if length == 0:
+            raise RangeNotSatisfiable()
+        start = max(0, size - length)
+        end = size - 1
+    else:
+        start = int(start_text)
+        end = min(int(end_text), size - 1) if end_text else size - 1
+    if start >= size or start > end:
+        raise RangeNotSatisfiable()
+    return start, end
+
+
+def _address_rank(address: str) -> tuple:
+    """把最像真实局域网的地址排在前面。代理软件的 TUN 网卡（198.18.0.0/15 假 IP 段）、
+    链路本地地址（169.254.0.0/16）和 WSL / Hyper-V 虚拟交换机（通常是 172.20~31 段）排后面。"""
+    try:
+        a, b = int(address.split(".")[0]), int(address.split(".")[1])
+    except (IndexError, ValueError):
+        return (9, address)
+    if a == 198 and b in (18, 19):
+        return (2, address)
+    if a == 169 and b == 254:
+        return (3, address)
+    if a == 172 and 20 <= b <= 31:
+        return (1, address)
+    return (0, address)
+
+
+def local_ipv4_addresses() -> list:
+    """本机的局域网 IPv4 地址，用于启动时打印电视端要填的地址。"""
+    result = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            address = info[4][0]
+            if not address.startswith("127.") and address not in result:
+                result.append(address)
+    except OSError:
+        pass
+    if not result:
+        try:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.connect(("10.255.255.255", 1))  # UDP 的 connect 不发包，只为取出口地址
+            result.append(probe.getsockname()[0])
+            probe.close()
+        except OSError:
+            pass
+    result.sort(key=_address_rank)
+    return result
+
+
+class LanApp:
+    """处理器与服务内部对象的连接点。"""
+
+    def __init__(self, config, catalog: Catalog, store: SongStore, name: str, version: str) -> None:
+        self.config = config
+        self.catalog = catalog
+        self.store = store
+        self.name = name
+        self.version = version
+
+    def info(self) -> dict:
+        return {
+            "ok": True,
+            "name": self.name,
+            "version": self.version,
+            "port": self.config.port,
+            # 电脑可能有多个网卡：电视端优先挑与自己同网段的地址，其次用 UDP 应答的来源地址
+            "addresses": local_ipv4_addresses(),
+            "catalog": self.catalog.info(),
+            "songs_dir": self.store.songs_dir,
+            "songs_cached": len(self.store.cached_names()),
+            "downloading": self.store.active(),
+        }
+
+
+STATUS_PAGE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>麦动 KTV 局域网点歌服务</title>
+<style>
+body{font-family:system-ui,"Microsoft YaHei",sans-serif;background:#17052f;color:#eee;margin:0;padding:24px}
+h1{font-size:22px;margin:0 0 4px} .muted{color:#b9a8d6;font-size:14px}
+.card{background:rgba(255,255,255,.07);border-radius:12px;padding:16px 20px;margin-top:16px}
+table{border-collapse:collapse;width:100%} td,th{padding:6px 10px;text-align:left;font-size:14px}
+.bar{background:#39215f;border-radius:8px;height:10px;width:180px;display:inline-block;vertical-align:middle}
+.bar i{display:block;height:10px;border-radius:8px;background:#9c4dff}
+code{background:rgba(0,0,0,.35);padding:2px 6px;border-radius:4px}
+</style></head><body>
+<h1>麦动 KTV 局域网点歌服务</h1>
+<div class="muted">电视端：设置 → 局域网点歌 → 开启 → 搜索电脑上的服务。</div>
+<div class="card" id="info">加载中…</div>
+<script>
+function esc(v){return String(v==null?'':v).replace(/[&<>"]/g,function(c){return({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c];});}
+function pct(p){return '<span class="bar"><i style="width:'+Math.max(0,Math.min(100,Number(p)||0))+'%"></i></span>';}
+function mb(n){n=Number(n)||0;return n?(n/1048576).toFixed(1)+' MB':'-';}
+function render(d){
+  var c=d.catalog||{}; var rows=(d.downloading||[]).map(function(s){
+    return '<tr><td><code>'+esc(s.file)+'</code></td><td>'+pct(s.progress)+' '+esc(s.progress)+'%</td><td>'+mb(s.received)+' / '+mb(s.total)+'</td><td>'+esc(s.error||'')+'</td></tr>';
+  }).join('') || '<tr><td colspan="4" class="muted">没有正在下载的歌曲</td></tr>';
+  document.getElementById('info').innerHTML =
+    '<table><tr><th>服务</th><td>'+esc(d.name)+' <span class="muted">v'+esc(d.version)+'</span></td></tr>'+
+    '<tr><th>曲库</th><td>'+(c.available?('可用，'+esc(c.songs)+' 首歌曲，'+esc(c.singers)+' 位歌手'):('不可用'+(c.error?'：'+esc(c.error):'')))+'<br><span class="muted">'+esc(c.path)+'</span></td></tr>'+
+    '<tr><th>歌曲仓库</th><td>已缓存 '+esc(d.songs_cached)+' 首<br><span class="muted">'+esc(d.songs_dir)+'</span></td></tr></table>'+
+    '<h3 style="font-size:16px;margin:16px 0 6px">正在下载</h3><table>'+rows+'</table>';
+}
+function tick(){fetch('/api/status',{cache:'no-store'}).then(function(r){return r.json();}).then(render).catch(function(){
+  document.getElementById('info').textContent='读取状态失败，服务可能正在退出。';});}
+tick(); setInterval(tick, 2000);
+</script></body></html>
+"""
+
+
+class LanRequestHandler(BaseHTTPRequestHandler):
+    server_version = "MaidongLanServer/1.0"
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+    timeout = 60
+
+    # ── 基础 ──────────────────────────────────────────────────────────────
+
+    def log_message(self, format, *args) -> None:  # noqa: A002 - 父类签名
+        LOG.debug("%s " + format, self.client_address[0], *args)
+
+    @property
+    def app(self) -> LanApp:
+        return self.server.app  # type: ignore[attr-defined]
+
+    def _send_bytes(self, body: bytes, status: int, content_type: str, extra: Optional[dict] = None) -> None:
+        self._status = status
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (extra or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _send_json(self, payload: dict, status: int = 200) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(body, status, "application/json; charset=utf-8")
+
+    def _error(self, status: int, code: str, message: str) -> None:
+        self._send_json({"ok": False, "code": code, "error": message}, status)
+
+    def _client_allowed(self) -> bool:
+        """只接受指向 IP 或 localhost 的请求，挡住浏览器里的跨站页面和 DNS 重绑定。"""
+        host = (self.headers.get("Host") or "").strip()
+        hostname = host.split(":")[0].strip("[]").lower()
+        if hostname and hostname != "localhost":
+            try:
+                ipaddress.ip_address(hostname)
+            except ValueError:
+                return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and origin != "null":
+            parts = urllib.parse.urlsplit(origin)
+            if parts.scheme != "http":
+                return False
+            origin_host = (parts.hostname or "").lower()
+            if origin_host != "localhost":
+                try:
+                    ipaddress.ip_address(origin_host)
+                except ValueError:
+                    return False
+        return True
+
+    def _read_json_object(self) -> Optional[dict]:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY_BYTES:
+            self._error(413, "BODY_TOO_LARGE", "请求体过大")
+            return None
+        raw = self.rfile.read(length) if length else b""
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except (ValueError, UnicodeDecodeError):
+            self._error(400, "BAD_JSON", "请求体不是合法的 JSON")
+            return None
+        if not isinstance(payload, dict):
+            self._error(400, "BAD_JSON", "请求体必须是 JSON 对象")
+            return None
+        return payload
+
+    # ── 路由 ──────────────────────────────────────────────────────────────
+
+    def do_GET(self) -> None:
+        self._route("GET")
+
+    def do_HEAD(self) -> None:
+        self._route("HEAD")
+
+    def do_POST(self) -> None:
+        self._route("POST")
+
+    def _route(self, method: str) -> None:
+        started = time.monotonic()
+        self._status = 0
+        try:
+            self._handle(method)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # 客户端中途断开（例如下载器取消任务）：直接收工，不记错误。
+            self.close_connection = True
+        except Exception as error:
+            LOG.exception("request failed: %s %s", method, self.path)
+            try:
+                self._error(500, "INTERNAL", "服务内部错误：%s" % error)
+            except OSError:
+                self.close_connection = True
+        finally:
+            LOG.info("%s %s -> %d (%d ms)", method, self.path.split("?")[0], self._status,
+                     int((time.monotonic() - started) * 1000))
+
+    def _handle(self, method: str) -> None:
+        parts = urllib.parse.urlsplit(self.path)
+        path = urllib.parse.unquote(parts.path)
+        if not self._client_allowed():
+            return self._error(403, "BAD_ORIGIN", "请求来源无效")
+        app = self.app
+        if method in ("GET", "HEAD") and path in ("/", "/index.html"):
+            return self._send_bytes(
+                STATUS_PAGE.encode("utf-8"), 200, "text/html; charset=utf-8",
+                {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                                            "script-src 'unsafe-inline'; connect-src 'self'"},
+            )
+        if method == "GET" and path in ("/api/ping", "/api/status"):
+            return self._send_json(app.info())
+        if method == "POST" and path == "/api/catalog/query":
+            return self._catalog_query()
+        if path.startswith("/api/songs/") and "/" not in path[len("/api/songs/"):]:
+            name = path[len("/api/songs/"):]
+            if method == "GET" and valid_name(name):
+                return self._send_json(app.store.status(name))
+            return self._error(404, "NOT_FOUND", "歌曲不存在")
+        if path.startswith("/api/songs/") and path.endswith("/prepare"):
+            name = path[len("/api/songs/"):-len("/prepare")]
+            return self._prepare(name)
+        if method in ("GET", "HEAD") and path.startswith("/files/"):
+            return self._send_file(method, path[len("/files/"):])
+        return self._error(404, "NOT_FOUND", "接口不存在")
+
+    def _catalog_query(self) -> None:
+        payload = self._read_json_object()
+        if payload is None:
+            return
+        try:
+            columns, rows = self.app.catalog.query(payload.get("sql"), payload.get("args"))
+        except QueryError as error:
+            return self._error(400, "BAD_SQL", str(error))
+        self._send_json({"ok": True, "columns": columns, "rows": rows})
+
+    def _prepare(self, name: str) -> None:
+        if self.command != "POST":
+            return self._error(405, "METHOD_NOT_ALLOWED", "请使用 POST")
+        if not valid_name(name):
+            return self._error(400, "BAD_FILE_NAME", "文件名不合法")
+        result = self.app.store.prepare(name)
+        self._send_json(result, 200 if result.get("status") == "ready" else 202)
+
+    # ── 文件服务 ──────────────────────────────────────────────────────────
+
+    def _send_file(self, method: str, name: str) -> None:
+        if not valid_name(name):
+            return self._error(404, "NOT_FOUND", "文件不存在")
+        path = self.app.store.path_for(name)
+        if not os.path.isfile(path):
+            return self._error(404, "NOT_FOUND", "文件不存在")
+        size = os.path.getsize(path)
+        try:
+            byte_range = parse_range(self.headers.get("Range"), size)
+        except (RangeNotSatisfiable, ValueError):
+            return self._send_bytes(b"", 416, "application/json; charset=utf-8",
+                                    {"Content-Range": "bytes */%d" % size})
+        start, end = byte_range if byte_range else (0, size - 1)
+        length = end - start + 1 if size > 0 else 0
+        content_type = CONTENT_TYPES.get(os.path.splitext(name)[1].lower(), "application/octet-stream")
+        extra = {"Accept-Ranges": "bytes"}
+        if byte_range:
+            extra["Content-Range"] = "bytes %d-%d/%d" % (start, end, size)
+        self._status = 206 if byte_range else 200
+        self.send_response(self._status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        for header, value in extra.items():
+            self.send_header(header, value)
+        self.end_headers()
+        if method == "HEAD" or length == 0:
+            return
+        with open(path, "rb") as handle:
+            handle.seek(start)
+            remaining = length
+            while remaining > 0:
+                block = handle.read(min(FILE_CHUNK, remaining))
+                if not block:
+                    break
+                self.wfile.write(block)
+                remaining -= len(block)
+
+
+class LanHttpServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # Windows 上 SO_REUSEADDR 会让两个进程绑到同一端口而不报错，这里关掉以便发现"已在运行"。
+    allow_reuse_address = os.name != "nt"
+
+    def __init__(self, address, app: LanApp) -> None:
+        super().__init__(address, LanRequestHandler)
+        self.app = app

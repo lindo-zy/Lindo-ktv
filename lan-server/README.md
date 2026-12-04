@@ -1,0 +1,113 @@
+# 麦动 KTV 局域网点歌服务（lan-server）
+
+跑在局域网里一台电脑（Windows / Linux / macOS）上的小服务。电视上的麦动 KTV App 连上它之后：
+
+- **曲库查询**走电脑上的 `muse.db`（71 万首），电视不需要再下载 1GB 的曲库；
+- **点歌**时如果电脑上还没有这首歌，由电脑去歌曲源取址、下载、解密、校验，存进歌曲仓库；
+- 电视端把电脑上就绪的歌曲拉到本地后，用原有的本地播放链路播放。
+
+整体设计与取舍见仓库根目录的 [`docs/lan-mode.md`](../docs/lan-mode.md)。
+
+只依赖 Python 3.8+ 标准库。AES 解密在 Windows 上用系统自带的 CNG，所以 **Windows 下不需要 pip install 任何东西**；
+装了 `cryptography` 或 `pycryptodome` 时优先用它们。**非 Windows 系统需要先 `pip install cryptography`**，
+否则下载到的加密歌曲无法解密（状态页会给出「没有可用的 AES 实现」）。
+
+## 快速开始（Windows）
+
+1. 安装 Python 3（勾选 *Add python.exe to PATH*），或从 [python.org](https://www.python.org/downloads/windows/) 下载安装。
+2. 准备曲库 `muse.db`：放到 `lan-server/muse.db`，或仓库根目录的 `muse.db`（与 App 同步下来的官方曲库是同一个文件）。
+3. 双击 `start.bat`（或在本目录执行 `python lan_server.py`）。
+
+```
+麦动 KTV 局域网点歌服务已启动
+  电视端地址：http://192.168.31.105:8787
+  电视端操作：设置 → 局域网点歌 → 开启 → 搜索电脑上的服务
+  曲库：可用，710978 首歌曲  (D:\github\Lindo-ktv\muse.db)
+  歌曲仓库：D:\github\Lindo-ktv\lan-server\data\songs
+```
+
+4. 首次运行 Windows 会弹「防火墙」提示：**勾选「专用网络」并点「允许访问」**，否则电视连不上。
+   如果网络被识别为「公用网络」，要么把它改成「专用网络」，要么手动放行端口（见下文）。
+5. 电视端：设置 → 局域网点歌 → 打开开关 → 「搜索电脑上的服务」→ 选中你的电脑 → 「测试连接」。
+
+浏览器打开 `http://<电脑IP>:8787/` 可以看到状态页（曲库概况、已缓存歌曲、正在下载的任务）。
+
+## 命令行与配置
+
+```
+python lan_server.py [--db muse.db] [--songs DIR] [--port 8787] [--no-strict-url]
+```
+
+优先级：命令行 > 环境变量 > `lan-server/config.json` > 内置默认值。
+把 `config.example.json` 复制成 `config.json` 后按需修改：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `port` | `8787` | HTTP 与 UDP 发现共用的端口 |
+| `db` | 自动查找 | 曲库数据库路径，相对路径以 `lan-server/` 为基准 |
+| `songs_dir` | `data/songs` | 歌曲仓库（电脑上已下载的歌曲） |
+| `resolution` | `720` | 向歌曲源请求的清晰度 |
+| `strict_url_check` | `true` | 拒绝歌曲源返回的广告地址与文件名不符的地址，**不要关** |
+
+环境变量：`KTV_LAN_DB`、`KTV_LAN_SONGS_DIR`、`KTV_LAN_PORT`、`KTV_RESOLUTION`、
+`KTV_MAC` / `KTV_SN`（设备身份，默认首次运行随机生成一个 MAC 并保存到 `data/device.json`）、
+`KTV_SOURCE` / `KTV_APP_ID` / `KTV_APP_KEY` / `KTV_SDK_KEY`（歌曲源参数，默认值与 App 内一致，
+歌曲源变更时可用环境变量覆盖而不必改代码）。
+
+`config.json`、`data/` 都是本机数据，已被 `.gitignore` 忽略，不会被提交。
+
+## 接口
+
+全部是普通 HTTP/1.1，电视端用 `HttpURLConnection` 直连，没有任何依赖。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/ping` | 握手：`{ok, name, version, port, catalog:{available, songs, singers, error}, songs_cached, downloading:[…]}` |
+| POST | `/api/catalog/query` | 请求体 `{"sql": "SELECT …", "args": [...]}`，返回 `{ok, columns, rows}`。只读：只放行 `SELECT` / `WITH` 单条语句，最多 64 个参数、5000 行、30 秒 |
+| GET | `/api/songs/{文件名}` | 歌曲状态：`missing`（电脑上没有）/ `downloading`（带 `progress`、`received`、`total`）/ `ready`（带 `url`、`size`）/ `failed`（带 `error`） |
+| POST | `/api/songs/{文件名}/prepare` | 没有就排队下载，立即返回当前状态（就绪 200，否则 202） |
+| GET | `/files/{文件名}` | 歌曲文件本体，支持单段 `Range`（`206` / 不满足 `416`），供电视端多线程下载 |
+| UDP | 同端口 | 收到内容含 `ktv-lan-discover` 的数据报后，向来源地址单播应答 `/api/ping` 的内容并附带 `"type":"ktv-lan-server"` |
+
+访问限制（防浏览器里的网页跨站调用）：`Host` 必须是 IP 或 `localhost`；带 `Origin` 时来源主机也必须是 IP。
+文件名只接受曲库里的 `songs.filename`（字母数字开头，单段，带扩展名），杜绝路径穿越。
+
+## 电脑端做了哪些保证
+
+- **歌曲源协议**与 App 内 `ktv_api.js` 完全一致（同样的参数顺序、签名、只带 `Host` 与 `Accept` 的「干净请求」），
+  非 200 等 3 秒重试一次；取到的地址先过广告闸门（`*.ac16.vip`、`/ad_files/`、`my_ad_video`、`.ts` 文件名必须等于点歌编号），
+  跟随跳转后的最终地址再校验一次。
+- **下载 → 解密 → 校验**在一条后台线程里排队进行（歌曲源对并发敏感，排队比并发稳）；
+  解密移植自 App 的 `TsDecryptor.kt`（三张密钥表由该文件生成，测试会比对），校验移植自 `SongFileValidator.kt`
+  （≥6MB、TS 同步字节、从头尾 PTS 算时长 ≥60 秒），试听片段、广告、残缺文件都会被拒绝并清理。
+- 单首失败自动重试 3 次（每次重新取址）；失败记录保留 10 分钟，避免同一首坏歌被反复触发。
+- 临时文件（`*.download` / `*.decrypted`）启动时清理；下载中途关掉服务不会留下半截的「正式」文件。
+
+## 常见问题
+
+**电视搜不到电脑**
+- 确认两者在同一网段、路由器没有开「AP 隔离」；电脑的防火墙已放行（专用网络）。
+- 手动放行端口（管理员 PowerShell）：
+  `New-NetFirewallRule -DisplayName "麦动KTV局域网点歌" -Direction Inbound -Protocol TCP,UDP -LocalPort 8787 -Action Allow -Profile Private,Domain`
+- 路由器不转发广播时，在电视端选「手动输入地址」，填启动窗口里的「电视端地址」。
+- 启动窗口列出多个地址时（装了虚拟网卡 / 代理软件），用排在第一个的那个。
+
+**搜索到了但「测试连接」失败**：多半是防火墙；`ping` 通不代表端口通，可在电视浏览器或手机浏览器打开 `http://电脑IP:8787/api/ping` 验证。
+
+**点歌后一直「等待电脑下载」**：打开 `http://电脑IP:8787/` 看「正在下载」与失败原因。常见：
+- 电脑开了全局代理（TUN 模式）：歌曲源按出口 IP 识别设备，出口 IP 变了会被拒绝。把歌曲源设为直连，或暂时关掉代理。
+- 歌曲源试用窗口到期：与 App 直接下载时的表现一致。
+
+**曲库不可用**：用 `--db` 指定 `muse.db`；文件损坏时从 App 同步一份新的。Windows 上要替换正在使用的 `muse.db`，先停止服务。
+
+**换端口**：`config.json` 的 `port` 或 `--port`；电视端重新搜索或改手动地址。
+
+## 测试
+
+```
+cd lan-server
+python -B -m unittest discover -s tests
+```
+
+`tests/test_catalog.py` 里的 `RealCatalogTest` 会在仓库根目录存在真实 `muse.db` 时，用它跑电视端实际会发送的语句
+（不存在时自动跳过）。其余测试全部使用内存里合成的 TS 与本机回环上的假歌曲源 / 假 CDN，不访问外网。
