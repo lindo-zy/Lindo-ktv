@@ -73,6 +73,11 @@ class KtvStore {
     @JvmField val scoreHistory = mutableListOf<String>()
     @JvmField val broadcastHistory = mutableListOf<String>()
     @JvmField val favoriteIds = LinkedHashSet<String>()
+    /**
+     * 收藏的歌曲快照：只存在于本机 state.json，**不依赖后端、不依赖扫描**。
+     * App 重启后直接用这份快照就能列出来并点歌（有缓存播本地，没有就走共享/下载）。
+     */
+    @JvmField val favoriteSongs = mutableListOf<Song>()
     @JvmField val hiddenSongIds = LinkedHashSet<String>()
     @JvmField val playlists = mutableListOf<String>()
     @JvmField val playlistSongs = LinkedHashMap<String, MutableSet<String>>()
@@ -136,6 +141,7 @@ class KtvStore {
             root.optJSONArray("scoreHistory").copyStringsTo(scoreHistory)
             root.optJSONArray("broadcastHistory").copyStringsTo(broadcastHistory)
             root.optJSONArray("favoriteIds").copyStringsTo(favoriteIds)
+            readSongs(root.optJSONArray("favorites"), favoriteSongs)
             root.optJSONArray("hiddenSongIds").copyStringsTo(hiddenSongIds)
             root.optJSONArray("playlists").copyStringsTo(playlists)
             root.optJSONObject("playlistSongs")?.let { map ->
@@ -218,6 +224,7 @@ class KtvStore {
                 put("scoreHistory", JSONArray(scoreHistory.take(100)))
                 put("broadcastHistory", JSONArray(broadcastHistory.take(100)))
                 put("favoriteIds", JSONArray(favoriteIds.toList()))
+                put("favorites", writeSongs(favoriteSongs))
                 put("hiddenSongIds", JSONArray(hiddenSongIds.toList()))
                 put("playlists", JSONArray(playlists))
                 put("playlistSongs", JSONObject().apply {
@@ -234,9 +241,32 @@ class KtvStore {
         }
     }
 
-    fun toggleFavorite(song: Song): Boolean = toggleId(favoriteIds, stableId(song))
+    /**
+     * 收藏 / 取消收藏。纯本地操作：不查后端、不触发下载，只改本机状态。
+     * 收藏时把整首歌快照存进 [favoriteSongs]，重启后不依赖任何扫描也能列出来。
+     * 判定同一首优先用文件名（快照里可能没有 path / id）。
+     */
+    fun toggleFavorite(song: Song): Boolean {
+        val key = stableId(song)
+        val name = song.filename
+        val index = favoriteSongs.indexOfFirst {
+            stableId(it) == key || (name != null && it.filename == name)
+        }
+        if (index >= 0) {
+            favoriteSongs.removeAt(index)
+            favoriteIds.remove(key)
+            return false
+        }
+        favoriteSongs.add(0, song)
+        favoriteIds.add(key)
+        return true
+    }
 
-    fun isFavorite(song: Song): Boolean = stableId(song) in favoriteIds
+    fun isFavorite(song: Song): Boolean {
+        if (stableId(song) in favoriteIds) return true
+        val name = song.filename ?: return false
+        return favoriteSongs.any { it.filename == name }
+    }
 
     fun togglePlaylistSong(playlist: String, song: Song): Boolean = toggleId(songsInPlaylist(playlist), stableId(song))
 

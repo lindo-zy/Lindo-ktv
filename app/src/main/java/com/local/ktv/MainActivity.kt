@@ -9220,7 +9220,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 加载收藏列表 (Tab 7) - 从 KtvStore 收藏和数据库查询
+     * 加载收藏列表 (Tab 7)：**纯本地**，不查后端、不等曲库连接。
+     * 收藏时已把整首歌快照写进 [KtvStore.favoriteSongs]，所以 App 一启动就能列出来，
+     * 有没有连上电脑端曲库都能看到、都能点。
      */
     private fun loadFavorites() {
         currentTabIndex = 7
@@ -9232,27 +9234,29 @@ class MainActivity : AppCompatActivity() {
         browseMode = "favorites"
         browseParam = ""
         browsePage = 0
-        visibleSongs.clear()
-        if (!library.catalog.isAvailable()) {
-            awaitCatalog()
-            return
-        }
-        // 从数据库查询收藏歌曲
-        io.execute(Runnable {
-            val result: MutableList<Song> = ArrayList<Song>()
-            for (songId in store.favoriteIds) {
-                val song = library.catalog.songById(songId)
-                    ?: library.allSongs().firstOrNull { stableId(it) == songId }
-                if (song != null) result.add(song)
+        // 老版本只存了 id：曲库正好可用时补一次快照，之后就再不需要后端了
+        if (store.favoriteSongs.isEmpty() && store.favoriteIds.isNotEmpty() &&
+            library.catalog.isAvailable()
+        ) {
+            for (song in library.allSongs()) {
+                if (store.isFavorite(song) &&
+                    store.favoriteSongs.none { stableId(it) == stableId(song) }
+                ) {
+                    store.favoriteSongs.add(song)
+                }
             }
-            main.post(Runnable {
-                visibleSongs.clear()
-                visibleSongs.addAll(result)
-                updateCategories()
-                renderSongList()
-                if (visibleSongs.isEmpty()) toast("暂无收藏，长按歌曲可收藏")
-            })
-        })
+            if (store.favoriteSongs.isNotEmpty()) saveState()
+        }
+        visibleSongs.clear()
+        visibleSongs.addAll(store.favoriteSongs)
+        Log.i(
+            TAG,
+            "FAV list snapshot=${store.favoriteSongs.size} ids=${store.favoriteIds.size} " +
+                "catalog=${library.catalog.isAvailable()}",
+        )
+        updateCategories()
+        renderSongList()
+        if (visibleSongs.isEmpty()) toast("暂无收藏，长按歌曲可收藏")
     }
 
     /**
@@ -11120,6 +11124,12 @@ class MainActivity : AppCompatActivity() {
             toast("已在列表中: " + song.title)
             return
         }
+        // 共享 / 电脑端能直接出流的歌：直接进已点，播放时按需读取，不落盘。
+        // 收藏点歌走的就是这条，避免每点一次就下载一份缓存。
+        if (!isSongReadyForQueue(song) && streamUrlFor(song) != null) {
+            addReadySongToQueue(song)
+            return
+        }
         if (!isSongReadyForQueue(song)) {
             val id = stableId(song)
             val newlyPending = pendingQueueSongIds.add(id)
@@ -11704,9 +11714,18 @@ class MainActivity : AppCompatActivity() {
         })
         panel.addView(songList, LinearLayout.LayoutParams(-1, 0, 1f))
         visibleSongs.clear()
-        for (song in library.allSongs()) {
-            if (store.isFavorite(song)) visibleSongs.add(song)
+        // 老版本只存了 id 没存快照：这里用当前曲库补一次，之后就完全走本地快照
+        if (store.favoriteSongs.isEmpty() && store.favoriteIds.isNotEmpty()) {
+            for (song in library.allSongs()) {
+                if (store.isFavorite(song) && store.favoriteSongs.none { stableId(it) == stableId(song) }) {
+                    store.favoriteSongs.add(song)
+                }
+            }
+            if (store.favoriteSongs.isNotEmpty()) saveState()
         }
+        // 直接用本地快照：不查后端、不等曲库连接，App 一启动就能列出来
+        Log.i(TAG, "FAV list snapshot=${store.favoriteSongs.size} ids=${store.favoriteIds.size}")
+        visibleSongs.addAll(store.favoriteSongs)
         renderSongs()
     }
 

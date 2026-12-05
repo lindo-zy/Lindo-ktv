@@ -188,7 +188,9 @@ class Song {
             language = json.optString("language", "国语")
             pinyin = json.optString("pinyin", initials(title.orEmpty()))
             album = json.optString("album", "")
-            path = json.optString("path", "")
+            // 必须按可空读：JSON 里的 null 若用 optString 会变成字符串 "null"，
+            // 导致 stableId 退化成 "null"，收藏多首时会互相判定为同一首。
+            path = json.optNullableString("path")
             smbPath = json.optNullableString("smbPath")
             downloadUrl = json.optString("downloadUrl", json.optString("url", ""))
             videoUrl = json.optString("videoUrl", downloadUrl.orEmpty())
