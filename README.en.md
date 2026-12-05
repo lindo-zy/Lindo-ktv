@@ -33,6 +33,11 @@
 
 ## Downloads And Data
 
+> **Branch note (`feature/lan-song-server`, v1.6.4)**: on this branch the song catalog (`muse.db`, about 710k songs) lives only on the
+> PC-side service `lan-server` (Python standard library) and the TV app is a thin client that queries it over HTTP. Song files are taken
+> from a USB drive → a LAN SMB share (built-in SMB client) → the PC service, in that order. The English page below still describes the
+> `master` branch (official Muse catalog sync); see `docs/lan-mode.md` and `docs/lan-mode-handoff.md` (Chinese) for the LAN mode.
+
 - Background downloads with progress, resume support, and automatic retry.
 - Automatic cleanup and retry after download or decryption failures.
 - Recognition, counting, and playback of downloaded local songs.

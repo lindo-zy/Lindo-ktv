@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/ktv668899/maidong-ktv/releases"><img src="https://img.shields.io/github/v/tag/ktv668899/maidong-ktv?label=release&amp;style=flat-square&amp;color=2f81f7&amp;sort=semver" alt="release"></a>
   <img src="https://img.shields.io/badge/platform-Android%20TV%20%7C%20Mobile-3DDC84?style=flat-square&amp;logo=android&amp;logoColor=white" alt="platform">
-  <img src="https://img.shields.io/badge/Android-5.0%2B%20(API%2021)-3DDC84?style=flat-square" alt="minSdk">
+  <img src="https://img.shields.io/badge/Android-4.4%2B%20(API%2019)-3DDC84?style=flat-square" alt="minSdk">
   <img src="https://img.shields.io/badge/Kotlin-1.9.22-7F52FF?style=flat-square&amp;logo=kotlin&amp;logoColor=white" alt="kotlin">
   <img src="https://img.shields.io/badge/Gradle-8.13-02303A?style=flat-square&amp;logo=gradle&amp;logoColor=white" alt="gradle">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-学习交流%20%2F%20禁止商用-orange?style=flat-square" alt="license"></a>
@@ -33,7 +33,7 @@
 
 - **电视端**：遥控器方向键 + 确认键走完全程，点歌 → 排队 → 下载 → 播放 → 切歌，全程不碰鼠标。
 - **手机端**：同一局域网内打开内置网页，搜歌、点歌、置顶、切原伴唱、调均衡器，比遥控器打字快十倍。
-- **曲库**：接官方 Muse 曲库同步，歌名、歌手、语种、分类、热门榜都是现成的，落地到本地 SQLite，断网也能翻。
+- **曲库**（`feature/lan-song-server` 分支，v1.6.4 起）：**局域网点歌** —— 约 71 万首的曲库只放在电脑上的 `lan-server` 里，电视端是纯壳，通过网络查曲库；歌曲文件按「U 盘 → 局域网共享（SMB）→ 电脑端」的顺序获取，电脑上也没有时由电脑去歌曲源下载。`master` 分支仍是官方 Muse 曲库同步 + 本地 SQLite。
 - **播放**：IJK 内核优先硬解，边下边唱不卡顿，片头、原伴唱、音轨切换按 KTV 习惯做全。
 
 一句话：**把「KTV 包厢」搬回客厅，只花一台电视的钱。**
@@ -49,7 +49,7 @@
 | 🎮 **遥控器优先** | 焦点环、方向键导航、长按快捷操作全链路适配，老人小孩都会用 |
 | ⏱ **边下边唱** | 已下载直接入队；未下载的后台下载，完成后自动接上队列，不打断当前这首歌 |
 | 🎚 **原唱 / 伴唱** | 一键切音轨，切换时保留播放进度与暂停状态，不用从头再来 |
-| 📚 **官方曲库** | Muse 增量同步 + 本地 SQLite，断网也能翻歌单、看收藏 |
+| 🌐 **局域网点歌** | 电脑上跑 `lan-server` 管曲库和下载，电视只做壳；歌曲还可以直接来自 U 盘或 NAS 共享 |
 | 🧩 **一份 APK 通吃** | 同时打包 `armeabi-v7a` 与 `arm64-v8a`，老盒子新电视都能装 |
 
 ## 🕹 功能总览
@@ -72,8 +72,15 @@
 - 手机端可搜歌、点歌、切歌、切原伴唱、调均衡器、查看已点队列。
 - 与服务端同源，操作结果与电视端界面**实时互相同步**。
 
+### 局域网点歌（电脑端服务）
+
+- 电脑上运行 `lan-server`（Python 标准库，无需安装依赖），把曲库数据库 `muse.db` 放在仓库根目录（或用 `--db` 指定）。Windows 可双击 `lan-server/start.bat`。
+- 电视端：设置 → 局域网点歌 →「搜索电脑上的服务」；路由器不转发广播时选「服务地址」手填 `IP:端口`。
+- 歌曲文件有三种来源，电视自动按顺序选择：**U 盘**（按曲库命名 `编号.ts` / `编号.mp3`，原地播放不复制）→ **局域网共享**（NAS / 电脑共享，电视内置 SMB 客户端直连，在「共享歌曲 (SMB)」里填地址和账号）→ **电脑端服务**（缺歌时由电脑去歌曲源下载、解密、校验，电视再拉取播放）。
+- 设计、接口与剩余工作见 [`docs/lan-mode.md`](docs/lan-mode.md) 与 [`docs/lan-mode-handoff.md`](docs/lan-mode-handoff.md)。
+
 ### 曲库、更新与运维
-- **曲库**：官方 Muse 同步（RSA 登录 + 增量文件校验），不再依赖代码仓库托管数据库文件。
+- **曲库**：`feature/lan-song-server` 分支起曲库只在电脑端（见上一节）；`master` 分支为官方 Muse 同步（RSA 登录 + 增量文件校验）。两个分支都不把数据库文件放进代码仓库。
 - **应用更新**：以 Release 标签作为版本号，发现更高版本时提示下载安装。
 - **接口热更新**：歌曲接口逻辑独立在 `assets/mobile/ktv_api.js`，可不重新打包下发兼容版本。
 - **远程日志**：异常可上报，便于定位线上设备问题（设置中可关闭）。
@@ -81,22 +88,23 @@
 ## 🧱 架构一览
 
 ```
-┌──────────────────────── 电视端 (Android TV) ────────────────────────┐
-│  MainActivity ── 焦点 / 导航 / 播放编排                              │
-│      ├── SongLibrary · MuseDatabase ── 本地曲库 (SQLite)             │
-│      ├── SongOkDownloadManager ── 下载队列 · 断点续传 · 边下边唱      │
-│      ├── KtvVideoView (IJK) ── 解码 / 渲染 / 音轨切换                │
-│      └── LocalRemoteServer ── 局域网 HTTP 服务 + 二维码              │
-└──────────────┬──────────────────────────────────┬──────────────────┘
-               │ Muse 曲库同步 (RSA)               │ 局域网扫码
-        ┌──────▼────────┐                  ┌──────▼─────────┐
-        │ 官方曲库服务   │                  │ 手机浏览器      │
-        └───────────────┘                  │ (点歌台 / 遥控) │
-               │                           └────────────────┘
-               │ 取播放地址（签名 + token）
-        ┌──────▼────────┐
-        │ 歌曲源 / CDN   │──→ .ts 视频流 ──→ 下载 → 校验 → 播放
-        └───────────────┘
+┌──────────────────────── 电视端 (Android TV，局域网点歌分支) ──────────────────────┐
+│  MainActivity ── 焦点 / 导航 / 播放编排                                          │
+│      ├── SongLibrary · SongCatalog ── 曲库查询（HTTP → 电脑端，带缓存）           │
+│      ├── SongSources ── U 盘索引 · SMB 共享索引 · 本机回环代理                    │
+│      ├── SongOkDownloadManager ── 下载队列 · 断点续传 · 边下边唱                  │
+│      ├── KtvVideoView (IJK) ── 解码 / 渲染 / 音轨切换                            │
+│      └── LocalRemoteServer ── 局域网 HTTP 服务 + 二维码                          │
+└──────────┬───────────────────────────────┬───────────────────┬──────────────────┘
+           │ 曲库查询 / 取歌（HTTP）         │ 局域网扫码         │ SMB（电视直连）
+   ┌───────▼─────────┐                ┌─────▼────────┐    ┌─────▼─────────┐
+   │ lan-server（电脑）│                │ 手机浏览器    │    │ NAS / 电脑共享  │
+   │  muse.db + 歌曲  │                │ (点歌台 / 遥控)│    └───────────────┘
+   └───────┬─────────┘                └──────────────┘
+           │ 缺歌时取播放地址并下载
+   ┌───────▼─────────┐
+   │ 歌曲源 / CDN     │──→ .ts 视频流 ──→ 电脑端解密、校验 ──→ 电视拉取 ──→ 播放
+   └─────────────────┘
 ```
 
 ## 📥 下载与安装
@@ -112,7 +120,8 @@ adb install -r maidong-ktv-release.apk
 
 **方式二：自己编译源码** —— 见下一节。
 
-> 首次启动需联网完成曲库初始化（视网络数十秒到数分钟）；之后断网也能浏览已同步的歌单。
+> 局域网点歌分支：先在电脑上启动 `lan-server`，电视开机后自动连接并查询曲库（电脑没开机时已下载的歌曲和 U 盘歌曲不受影响，之后每 15 秒后台重试）。
+> `master` 分支：首次启动需联网完成曲库初始化（视网络数十秒到数分钟）；之后断网也能浏览已同步的歌单。
 
 ## 🔧 从源码编译
 
@@ -121,9 +130,12 @@ adb install -r maidong-ktv-release.apk
 | 项目 | 要求 |
 |---|---|
 | JDK | OpenJDK **17** |
-| Android SDK | `compileSdk 35` · `minSdk 21` · `targetSdk 25` |
+| Android SDK | `compileSdk 35` · `minSdk 19`（`master` 为 21）· `targetSdk 25` |
 | Gradle | 使用仓库自带 wrapper（**8.13**），无需单独安装 |
 | 系统 | Linux / macOS / Windows 命令行均可 |
+
+> `gradle.properties` 不入库，新克隆后需要自己建一份，至少包含 `android.useAndroidX=true`、`android.suppressUnsupportedCompileSdk=35`
+> 和 `org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8`。
 
 ```bash
 export ANDROID_HOME=/path/to/android-sdk
@@ -169,8 +181,12 @@ maidong-ktv/
 ├── app/
 │   ├── src/main/java/com/local/ktv/
 │   │   ├── MainActivity.kt            # 主界面 / 播放 / 下载编排
-│   │   ├── MuseDbSync.kt              # 官方曲库同步
-│   │   ├── MuseDatabase.kt            # 曲库访问（SQLite）
+│   │   ├── SongCatalog.kt             # 曲库查询（转成对电脑端服务的只读 SQL 请求）
+│   │   ├── LanServerClient.kt         # 电脑端服务 HTTP 客户端
+│   │   ├── LanServerDiscovery.kt      # 在局域网里搜索电脑端服务
+│   │   ├── LanSongFetcher.kt          # 让电脑端准备歌曲，就绪后交给下载器
+│   │   ├── SmbClient.kt / SmbCrypto.kt  # 内建只读 SMB 2/3 客户端
+│   │   ├── SmbSongSource.kt           # U 盘索引 / 共享扫描索引 / 本机回环代理
 │   │   ├── SongOkDownloadManager.kt   # 下载队列 · 断点续传
 │   │   ├── LocalRemoteServer.kt       # 手机点歌 HTTP 服务
 │   │   ├── KtvJsBridge.kt             # JS 桥（HTTP / RSA / 热更新）
@@ -178,7 +194,8 @@ maidong-ktv/
 │   ├── src/main/assets/mobile/        # 手机点歌页（HTML / CSS / JS）
 │   ├── src/main/jniLibs/              # IJK 双 ABI so
 │   └── src/main/res/                  # 资源 / 证书
-├── tools/                             # 辅助脚本
+├── lan-server/                        # 电脑端服务（Python 标准库）：曲库查询 / 歌曲下载解密 / 文件服务 / 发现
+├── docs/                              # 设计图（lan-mode.md）与交接说明（lan-mode-handoff.md）
 └── build.gradle / settings.gradle / gradlew
 ```
 
@@ -186,7 +203,9 @@ maidong-ktv/
 
 | 现象 | 处理 |
 |---|---|
-| 曲库初始化失败 | 确认电视能访问 `mconn.cherryonline.cn`；设置页提供「重置数据库」 |
+| 电视提示「未连接到电脑端曲库」 | 电脑上先启动 `lan-server`（首次运行允许防火墙「专用网络」）；电视端设置 → 局域网点歌 →「搜索电脑上的服务」，搜不到就选「服务地址」手填 `IP:8787` |
+| 「共享歌曲 (SMB)」连接失败 | 设置页会写明原因（用户名或密码不对、服务器上没有这个共享、连不上）；只支持 SMB 2.0.2 / 2.1 / 3.0 / 3.0.2，不支持 SMB1 与 3.1.1，服务器要求加密传输时也连不上；歌曲要按曲库命名（`编号.ts` / `编号.mp3`）才会被认出来 |
+| `master` 分支曲库初始化失败 | 确认电视能访问 `mconn.cherryonline.cn`；设置页提供「重置数据库」 |
 | 点歌提示 403 / 拿不到播放地址 | 多为歌曲源对陌生出口 IP 的试用窗口到期，重启光猫更换公网 IP 后恢复 |
 | 热更新脚本不生效 | 远端 `ktv_api.js` 必须保留 `KTV_BRIDGE_API: 8` 标记，否则内置版本优先 |
 | 安装报 `NO_MATCHING_ABIS` | 用的是裁剪过 ABI 的包；本项目已同时打包 v7a 与 arm64 |
