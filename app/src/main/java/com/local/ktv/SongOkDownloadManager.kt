@@ -325,18 +325,7 @@ object SongOkDownloadManager {
                 retryOrFail(song, callback, attempt, "file too small: $size", "下载文件异常，已自动清理")
                 return
             }
-            if (TsDecryptor.isEncrypted(downloadedFile)) {
-                val decrypted = File(downloadedFile.parentFile, "${downloadedFile.name}.decrypted")
-                decrypted.delete()
-                val decryptedOk = TsDecryptor.decryptFile(downloadedFile, decrypted)
-                val replaced = decryptedOk && downloadedFile.delete() && decrypted.renameTo(downloadedFile)
-                if (!replaced) {
-                    clearBrokenDownload(task, target)
-                    retryOrFail(song, callback, attempt, "decrypt failed", "歌曲解密失败，异常文件已删除")
-                    return
-                }
-                downloadedFile = task.file ?: partial
-            }
+            // 解密统一由后端（电脑端 lan-server）完成，App 端拿到的就是可直接播放的 mp4/ts，不再做任何解密。
             val inspection = SongFileValidator.inspect(
                 downloadedFile,
                 SongFileValidator.requiresTransportStream(target),
