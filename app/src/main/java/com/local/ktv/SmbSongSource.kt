@@ -203,6 +203,10 @@ class SmbSongSource(
     var songCount: Int = 0
         private set
 
+    /** 扫描到的「按歌手+歌名命名」的可播放文件（非编号），供本地加歌列表展示。 */
+    @Volatile
+    private var smbSongs: List<Song> = emptyList()
+
     /** 扫描进度：已找到的歌曲数 / 已扫过的目录数。 */
     @Volatile
     var scannedFiles: Int = 0
@@ -266,6 +270,7 @@ class SmbSongSource(
             generation++
             index.clear()
             songCount = 0
+            smbSongs = emptyList()
             folderCount = 0
             scannedFiles = 0
             lastScanMillis = 0
@@ -326,15 +331,17 @@ class SmbSongSource(
             folderCount = 0
             notifyChanged()
             val startedAt = now()
-            val found = scanShare(fresh, value.path, myGeneration) ?: return // 被更新的请求取代，结果不要了
+            val extras = ArrayList<Pair<String, String>>()
+            val found = scanShare(fresh, value.path, myGeneration, extras) ?: return // 被更新的请求取代，结果不要了
             index.clear()
             index.putAll(found)
             songCount = index.size
+            smbSongs = extras.map { Song.smb(it.first, it.second) }
             lastScanMillis = now()
             state = State.READY
             lastError = ""
             loggedFailure = null
-            log("notice", "SMB-SCAN 共享=${value.display()} 歌曲=$songCount 目录=$folderCount 用时=${now() - startedAt}ms")
+            log("notice", "SMB-SCAN 共享=${value.display()} 编号=$songCount 媒体=${smbSongs.size} 目录=$folderCount 用时=${now() - startedAt}ms")
         } catch (error: Exception) {
             // 口令错、共享不存在、连不上：记成一句话，状态置失败，界面照常可用
             if (myGeneration == generation) {
@@ -363,8 +370,14 @@ class SmbSongSource(
      * 配置的根目录打不开直接报错（填错了就该让用户看到）；下面的某个子目录读不了
      * （没权限、刚被删）只跳过那一个，不影响其它目录。
      */
-    private fun scanShare(smb: SmbClient, root: String, myGeneration: Int): Map<String, String>? {
+    private fun scanShare(
+        smb: SmbClient,
+        root: String,
+        myGeneration: Int,
+        extras: MutableList<Pair<String, String>>,
+    ): Map<String, String>? {
         val found = HashMap<String, String>()
+        val mediaSeen = HashSet<String>()
         val pending = ArrayDeque<String>()
         pending.add(root.trim('/'))
         var folders = 0
@@ -388,6 +401,15 @@ class SmbSongSource(
                                 scannedFiles = files
                             }
                         }
+                        // 非编号、但按「歌手+歌名」命名的媒体文件：收进加歌列表，点歌时经代理拉取。
+                        extras.size < MAX_MEDIA_SONGS && isMediaFile(entry.name) -> {
+                            val lower = entry.name.lowercase(Locale.ROOT)
+                            if (mediaSeen.add(lower)) {
+                                extras.add(join(directory, entry.name) to entry.name)
+                                files++
+                                scannedFiles = files
+                            }
+                        }
                     }
                     files < MAX_FILES
                 }
@@ -403,6 +425,15 @@ class SmbSongSource(
             }
         }
         return found
+    }
+
+    /** 共享上按「歌手+歌名」命名的歌曲（供本地加歌列表）；扫描完成前为空。 */
+    fun songs(): List<Song> = smbSongs
+
+    /** 共享内 [path] 对应的本机回环地址；代理没起或路径为空返回 null。 */
+    fun proxyUrl(path: String?): String? {
+        val value = path?.takeIf { it.isNotEmpty() } ?: return null
+        return if (proxy.isRunning) proxy.url(value) else null
     }
 
     /** 曲库里的一首歌在共享上的本机下载地址；共享上没有（或没扫描过）返回 null。 */
@@ -469,6 +500,14 @@ class SmbSongSource(
         private const val MAX_DEPTH = 12
         private const val MAX_FILES = 400_000
         private const val PROGRESS_INTERVAL_MS = 1000L
+        /** 「歌手+歌名」媒体文件最多收这么多首，避免把超大共享全量建成 Song 对象。 */
+        private const val MAX_MEDIA_SONGS = 20_000
+        private val MEDIA_EXTS = listOf(".mp4", ".mkv", ".avi", ".mp3", ".flac", ".wav", ".ts", ".m4a", ".aac")
+
+        private fun isMediaFile(name: String): Boolean {
+            val lower = name.lowercase(Locale.ROOT)
+            return MEDIA_EXTS.any(lower::endsWith)
+        }
         private val HOST_NAME = Regex("[^\\s:/\\\\]+")
 
         /**

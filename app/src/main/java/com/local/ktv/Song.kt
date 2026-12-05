@@ -12,6 +12,13 @@ class Song {
     @JvmField var pinyin: String? = null
     @JvmField var album: String? = null
     @JvmField var path: String? = null
+
+    /**
+     * 共享（SMB）里的歌曲：共享内相对路径（`目录/文件名`）。非 null 表示这首歌只存在于共享上、
+     * 本机还没有文件；点歌时经回环代理下载到本机再播。U 盘 / 本机歌曲这个字段为 null。
+     */
+    @JvmField var smbPath: String? = null
+
     @JvmField var downloadUrl: String? = null
     @JvmField var videoUrl: String? = null
     @JvmField var originalUrl: String? = null
@@ -44,6 +51,7 @@ class Song {
         put("pinyin", pinyin)
         put("album", album)
         put("path", path)
+        smbPath?.let { put("smbPath", it) }
         put("downloadUrl", downloadUrl)
         put("videoUrl", videoUrl)
         put("originalUrl", originalUrl)
@@ -114,6 +122,28 @@ class Song {
             lyricPath = existingSidecar(path, ".lrc", ".ass", ".srt")
         }
 
+        /**
+         * 共享（SMB）上的歌曲：本机没有文件，只有共享内路径。
+         * 文件名按「歌手+歌名 / 歌手-歌名」解析（与 U 盘加歌同一套规则）；
+         * 点歌时经回环代理拉到本机再播。编号命名的文件走曲库取歌，不在这里生成。
+         */
+        @JvmStatic
+        fun smb(remotePath: String, name: String): Song = Song().apply {
+            val base = stripExt(name)
+            val parsed = parseName(base)
+            id = "smb:$remotePath"
+            this.smbPath = remotePath
+            path = null
+            title = parsed.first
+            singer = parsed.second
+            val context = "$remotePath $base"
+            category = inferCategory(context)
+            language = inferLanguage(context)
+            pinyin = initials("$title $singer")
+            filename = name
+            album = ""
+        }
+
         @JvmStatic
         fun remote(json: JSONObject): Song = Song().apply {
             id = json.optString("id", json.optString("url"))
@@ -142,6 +172,7 @@ class Song {
             pinyin = json.optString("pinyin", initials(title.orEmpty()))
             album = json.optString("album", "")
             path = json.optString("path", "")
+            smbPath = json.optNullableString("smbPath")
             downloadUrl = json.optString("downloadUrl", json.optString("url", ""))
             videoUrl = json.optString("videoUrl", downloadUrl.orEmpty())
             originalUrl = json.optString("originalUrl", "")

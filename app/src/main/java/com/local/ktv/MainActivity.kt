@@ -535,14 +535,23 @@ class MainActivity : AppCompatActivity() {
         library.catalog.configure(store.lanServerUrl)
         // 歌曲文件：共享（SMB）上有的从共享拉，其余由电脑端提供（它已下载并校验好）；都不再走歌曲源取址。
         SongOkDownloadManager.urlProvider = SongOkDownloadManager.UrlProvider { song, _ ->
-            if (song.remote) null else songSources.downloadUrl(song.filename) { library.catalog.fileUrl(it) }
+            when {
+                song.remote -> null
+                // 共享上加进来的歌（按歌手+歌名命名）：走本机回环代理拉取。
+                song.smbPath != null -> songSources.smb.proxyUrl(song.smbPath)
+                else -> songSources.downloadUrl(song.filename) { library.catalog.fileUrl(it) }
+            }
         }
+        // 共享上加进来的歌与 U 盘/本机歌曲一起出现在「本地」列表。
+        library.smbSongsProvider = { songSources.smb.songs() }
         // 本机代理的口令每次安装固定：共享歌曲的下载地址跨重启不变，下到一半的歌重启后能接着下
         if (store.smbProxyToken.isBlank()) {
             store.smbProxyToken = SmbStreamProxy.newToken()
             runCatching { store.save() }
         }
         songSources.smb.logSink = { level, message ->
+            // 同时打到 logcat：远程日志不覆盖（如本机联调）时也能直接看到连接/扫描结果。
+            Log.i("KTV-SMB", message)
             if (level == "warn") MiliLog.warn(message) else MiliLog.notice(message)
         }
         songSources.smb.onStateChanged = { main.post { onSmbStateChanged() } }
@@ -8964,7 +8973,9 @@ class MainActivity : AppCompatActivity() {
             downloads.asSequence().map { it.song }
                 .plus(library.allSongs().asSequence())
                 .forEach { song ->
-                if (song.hasLocalFile() || isDownloaded(song)) {
+                // 本机已有文件 / 已下载，或者扫描到的共享歌曲（按歌手+歌名）：都进本地列表。
+                // 共享歌曲本机还没有文件，点歌时才会经回环代理拉取，所以不能再只按本地文件过滤。
+                if (song.hasLocalFile() || isDownloaded(song) || song.smbPath != null) {
                     localSongs.getOrPut(stableId(song)) { song }
                 }
             }
@@ -8975,6 +8986,7 @@ class MainActivity : AppCompatActivity() {
                 languageMatches && (query.isEmpty() || query in text)
             }
             val from = (requestedPage * pageSize).coerceAtMost(filtered.size)
+            Log.i("KTV-LOCAL", "localSongs=${localSongs.size} smb=${localSongs.values.count { it.smbPath != null }} filtered=${filtered.size}")
             val page = filtered.drop(from).take(pageSize)
             main.post {
                 if (requestVersion != browseRequestVersion || browseMode != "local" ||
@@ -9556,7 +9568,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 这首歌在局域网共享上有（扫描索引里有，且本机代理在跑）。 */
-    private fun viaShare(song: Song): Boolean = songSources.smb.urlFor(song.filename) != null
+    private fun viaShare(song: Song): Boolean =
+        song.smbPath != null || songSources.smb.urlFor(song.filename) != null
 
     /** 设置页「U 盘歌曲 → 重新扫描」：清掉旧索引再扫一遍（U 盘刚插上 / 换了盘）。 */
     private fun rescanUsbFromSettings() {
@@ -9735,7 +9748,12 @@ class MainActivity : AppCompatActivity() {
         if (smbAnnounceResult && smb.state != SmbSongSource.State.CONNECTING && smb.state != SmbSongSource.State.SCANNING) {
             smbAnnounceResult = false
             when (smb.state) {
-                SmbSongSource.State.READY -> toast("共享扫描完成：${smb.songCount} 首歌曲可直接点唱")
+                SmbSongSource.State.READY -> {
+                    val singable = smb.songs().size
+                    toast("共享扫描完成：新增 $singable 首可直接点唱")
+                    // 扫描在后台完成：若用户正停在「U盘/本地」页，立刻刷新让共享加进来的歌出现。
+                    if (currentPage == "U盘") filterSongs("本地", "")
+                }
                 SmbSongSource.State.FAILED -> toast("共享连接失败：${smb.lastError}")
                 else -> Unit
             }

@@ -11,12 +11,14 @@
 签名不对就直接断开并打印 ``BAD SIGNATURE`` —— 所以客户端的签名是否正确，是由另一套独立实现来判定的，
 而不是自己验证自己。每验过一个请求打印一行 ``SIGNATURE OK``。
 
-用法（需要 ``pip install impacket``）::
+    用法（需要 ``pip install impacket``）::
 
-    python smb_test_server.py <共享目录> <端口> <plain|plain002|signing21|signing3> [用户名 密码]
+        python smb_test_server.py <共享目录> <端口> <plain|plain002|signing21|signing3> [用户名 密码] [监听地址]
 
-共享名固定为 ``SONGS``；账号由 NTLMv2 校验（服务器自己算响应并与客户端发来的比较）。
-准备好后打印 ``READY``。
+    共享名固定为 ``SONGS``；账号由 NTLMv2 校验（服务器自己算响应并与客户端发来的比较）。
+    监听地址默认 ``127.0.0.1``（只给本机单测用）；要供电视等其它设备联调时传 ``0.0.0.0``，
+    此时端口需 ≥1024（445 已被系统 SMB 占用、且 <1024 需管理员）。
+    准备好后打印 ``READY``。
 """
 import hashlib
 import hmac
@@ -121,9 +123,10 @@ def main() -> None:
     share_dir, port, mode = sys.argv[1], int(sys.argv[2]), sys.argv[3]
     user = sys.argv[4] if len(sys.argv) > 4 else ""
     password = sys.argv[5] if len(sys.argv) > 5 else ""
+    listen = sys.argv[6] if len(sys.argv) > 6 else "127.0.0.1"
     stats = {"verified": 0}
     patch(mode, stats)
-    server = SimpleSMBServer(listenAddress="127.0.0.1", listenPort=port)
+    server = SimpleSMBServer(listenAddress=listen, listenPort=port)
     server.addShare("SONGS", share_dir, "ktv test", "0", readOnly="yes")
     server.setSMB2Support(True)
     if user:
