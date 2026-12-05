@@ -5011,8 +5011,9 @@ class MainActivity : AppCompatActivity() {
                     || (song.category != null && song.category == category)
                     || ("本地" == category && !song.remote)
                     || ("网络" == category && song.remote)
+            // 搜索文本纳入原始文件名：即便「歌名/歌手」方向解析有偏差，搜任一片段（歌名或歌手）仍能命中。
             val text =
-                (song.title + " " + song.singer + " " + song.category + " " + song.language + " " + song.pinyin).lowercase()
+                (song.title + " " + song.singer + " " + song.filename + " " + song.category + " " + song.language + " " + song.pinyin).lowercase()
             if (isVisibleSong(song) && categoryOk && (ql.isEmpty() || text.contains(ql))) visibleSongs.add(
                 song
             )
@@ -10286,6 +10287,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun loadBrowsePage() {
         if (!library.catalog.isAvailable()) {
+            // 电脑端不在：本地（U 盘 + SMB）兜底，不依赖 muse.db，也不阻塞等待。
+            if (loadLocalBrowseFallback()) return
             awaitCatalog()
             return
         }
@@ -10317,6 +10320,31 @@ class MainActivity : AppCompatActivity() {
             return
         }
         requestBrowsePage(key, requestVersion, true)
+    }
+
+    /** 电脑端不可用时的本地浏览/搜索兜底：只查 allSongs（U 盘 + SMB），不依赖 muse.db。 */
+    private fun loadLocalBrowseFallback(): Boolean {
+        if (browseMode !in setOf("search", "hot", "language")) return false
+        val query = activeSearchQuery.trim().lowercase()
+        val language = searchLanguage
+        val filtered = library.allSongs().filter(::isVisibleSong).filter { song ->
+            val langOk = language.isEmpty() || language == "全部" || song.language == language
+            // 歌名、歌手、原始文件名都参与匹配：搜「周杰伦」或「暗号」都能命中「暗号-周杰伦」。
+            val text = listOfNotNull(song.title, song.singer, song.filename, song.pinyin)
+                .joinToString(" ").lowercase()
+            langOk && (query.isEmpty() || text.contains(query))
+        }
+        val total = filtered.size
+        val pageSize = SongCatalog.PAGE_SIZE
+        val from = (browsePage * pageSize).coerceAtMost(total)
+        visibleSongs.clear()
+        visibleSongs.addAll(filtered.drop(from).take(pageSize))
+        browseTotalCount = total
+        browseTotalPages = (total + pageSize - 1) / pageSize
+        renderSongList()
+        updatePageInfo()
+        busy(false, "")
+        return true
     }
 
     private fun browseCountKey(key: BrowseCacheKey): String =

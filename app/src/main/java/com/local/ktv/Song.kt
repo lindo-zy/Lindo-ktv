@@ -228,9 +228,9 @@ class Song {
                 val first = clean.substring(0, index).trim()
                 val second = clean.substring(index + separator.length).trim()
                 if (first.isEmpty() || second.isEmpty()) continue
-                if (looksLikeSinger(first, second)) return second to first
-                if (looksLikeSinger(second, first)) return first to second
-                return if (first.length <= second.length) first to second else second to first
+                // 约定：'+' 为「歌手+歌名」（上方已处理）；其余的 '-'、'_' 等按「歌名-歌手」——歌名在前。
+                // 不再靠长度猜方向：那会把「暗号-周杰伦」猜成 歌名=周杰伦、歌手=暗号。
+                return first to second
             }
             return (clean.ifEmpty { "未命名歌曲" }) to "本地歌曲"
         }
