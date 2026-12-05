@@ -2358,6 +2358,35 @@ class MainActivity : AppCompatActivity() {
         R.drawable.ott_ic_ctrl_music_origin
     }
 
+    /** 全屏控制条的收藏按钮：显示当前这首歌的收藏状态。 */
+    private fun favoriteActionText(): String =
+        if (currentSong != null && store.isFavorite(currentSong!!)) "已收藏" else "收藏"
+
+    private fun favoriteIconRes(): Int =
+        if (currentSong != null && store.isFavorite(currentSong!!)) {
+            R.drawable.ott_ic_favorite_cancel
+        } else {
+            R.drawable.ott_ic_favorite
+        }
+
+    /** 唱歌时直接收藏 / 取消收藏；只写本机，不碰后端、不触发下载。 */
+    private fun toggleFavoriteCurrent() {
+        val song = currentSong
+        if (song == null) {
+            toast("还没有播放歌曲")
+            return
+        }
+        val added = store.toggleFavorite(song)
+        saveState()
+        toast(if (added) "已收藏：" + song.title else "已取消收藏")
+        updateFullScreenFavorite()
+    }
+
+    private fun updateFullScreenFavorite() {
+        fullScreenFavoriteText?.text = favoriteActionText()
+        fullScreenFavoriteIcon?.setImageResource(favoriteIconRes())
+    }
+
     /**
      * 初始化播放器控制层的回调。
      * 
@@ -2470,19 +2499,19 @@ class MainActivity : AppCompatActivity() {
             cornerRadius = dp(14).toFloat()
             setColor(Color.argb(135, 0, 0, 0))
         }
-        val controlItems = ArrayList<View>(7)
+        val controlItems = ArrayList<View>(8)
 
         // 右上角扫码二维码浮层宽约 88/106dp 且高程更高, 会盖住控制行右端;
         // 两侧对称预留相同宽度(保持整行视觉居中), 屏幕放不下时等比收窄每个按钮,
-        // 保证 7 个控制项完整可见、整行居中、永不与二维码重叠。
-        // 40dp = 行内边距 16 + 6 个按钮间 margin 24。
+        // 保证 8 个控制项完整可见、整行居中、永不与二维码重叠。
+        // 44dp = 行内边距 16 + 7 个按钮间 margin 28。
         val qrReserve = dp(if (compactUi) 94 else 112)
         val screenW = fullScreenContainer?.width?.takeIf { it > 0 }
             ?: resources.displayMetrics.widthPixels
         val controlItemW = minOf(
             dp(78),
-            (screenW - qrReserve * 2 - dp(40)) / 7,
-        ).coerceAtLeast(dp(52))
+            (screenW - qrReserve * 2 - dp(44)) / 8,
+        ).coerceAtLeast(dp(46))
 
         fun addControl(iconRes: Int, text: String, action: () -> Unit): Pair<TextView, ImageView> {
             val item = LinearLayout(this).apply {
@@ -2537,6 +2566,11 @@ class MainActivity : AppCompatActivity() {
             if (playWhenPrepared) "暂停" else "播放"
         ) { togglePlay() }.also { (text, icon) -> fullScreenPauseText = text; fullScreenPauseIcon = icon }
         addControl(R.drawable.ott_ic_ctrl_replay, "重唱") { replay() }
+        addControl(favoriteIconRes(), favoriteActionText()) { toggleFavoriteCurrent() }
+            .also { (text, icon) ->
+                fullScreenFavoriteText = text
+                fullScreenFavoriteIcon = icon
+            }
         addControl(R.drawable.ott_ic_ctrl_volume, "调音") { showTuningDialog() }
 
         controlItems.forEachIndexed { index, item ->
@@ -2621,6 +2655,8 @@ class MainActivity : AppCompatActivity() {
         fullScreenVocalText = null
         fullScreenPauseIcon = null
         fullScreenVocalIcon = null
+        fullScreenFavoriteText = null
+        fullScreenFavoriteIcon = null
         fullScreenSongInfo = null
         fullScreenSeekBar = null
         fullScreenTime = null
@@ -5777,6 +5813,7 @@ class MainActivity : AppCompatActivity() {
         fullScreenVocalIcon?.setImageResource(vocalActionIcon())
         playerController?.updatePlayState(playing)
         playerController?.setVocalMode(originalVocal)
+        updateFullScreenFavorite()
         syncPlayerInfo()
         updateOrderBadge()
     }
@@ -7205,6 +7242,8 @@ class MainActivity : AppCompatActivity() {
     private var playerReturnHost: View? = null
     private var fullScreenPauseText: TextView? = null
     private var fullScreenVocalText: TextView? = null
+    private var fullScreenFavoriteText: TextView? = null
+    private var fullScreenFavoriteIcon: ImageView? = null
     private var fullScreenPauseIcon: ImageView? = null
     private var fullScreenVocalIcon: ImageView? = null
     private var fullScreenSongInfo: TextView? = null
