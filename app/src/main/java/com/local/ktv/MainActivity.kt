@@ -9636,6 +9636,25 @@ class MainActivity : AppCompatActivity() {
             .create()
         dialog.showForTv {
             fitDialogToScreen(dialog = dialog, scroll = scroll, content = content, preferredWidthDp = 520)
+            // fitDialogToScreen 给窗口的高度只算了「内容 + 边距」，没算标题栏和按钮栏：内容不用滚动时（容器与内容同高），
+            // 窗口会把容器下面一截直接裁掉，容器自己又认为全都看得见、不会滚动，遥控器也到不了「密码」这一行。
+            // 等第一次布局完成（整个窗口都摆好）后，量出被裁掉的那一截，把窗口高度补足（仍不超过屏幕预算）。
+            dialog.window?.decorView?.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                override fun onLayoutChange(view: View, left: Int, top: Int, right: Int, bottom: Int, oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int) {
+                    view.removeOnLayoutChangeListener(this)
+                    val window = dialog.window ?: return
+                    val buttonPanel = dialog.getButton(DialogInterface.BUTTON_NEGATIVE)?.parent as? View ?: return
+                    val scrollAt = IntArray(2)
+                    val panelAt = IntArray(2)
+                    scroll.getLocationInWindow(scrollAt)
+                    buttonPanel.getLocationInWindow(panelAt)
+                    val hidden = scroll.height - (panelAt[1] - scrollAt[1])
+                    if (hidden > 0) {
+                        val available = (resources.displayMetrics.heightPixels * 0.92f).toInt()
+                        window.setLayout(window.attributes.width, min(view.height + hidden, available))
+                    }
+                }
+            })
         }
     }
 
