@@ -189,6 +189,7 @@ class MainActivity : AppCompatActivity() {
             size > 24
     }
     private var mobileQrOverlay: View? = null
+    private var mobileQrUrl = ""
     private var fullScreenQrOverlay: View? = null
     /** 播放页面右上角「网络未连接」提示。 */
     private var fullScreenNetworkBadge: TextView? = null
@@ -2601,6 +2602,7 @@ class MainActivity : AppCompatActivity() {
         isFullScreen = true
         fullScreenContainer!!.setVisibility(View.VISIBLE)
         expandPlayerToFullScreen()
+        updateMobileQrOverlay()
         updateFullScreenQrOverlay()
         setFullScreenChromeVisible(true)
         updateFullScreenProgress()
@@ -3576,38 +3578,84 @@ class MainActivity : AppCompatActivity() {
         main.postDelayed({ showMobileRemoteDialog() }, 180)
     }
 
+    /**
+     * 主界面常驻手机点歌二维码：贴在播放窗口右下角，跟随窗口位置移动，不占布局。
+     * 全屏播放时改用右上角的小二维码（[updateFullScreenQrOverlay]）。
+     */
     private fun updateMobileQrOverlay() {
-        val root = findViewById<FrameLayout?>(R.id.layout_root) ?: return
+        val root = playerLayerRoot ?: return
+        val url = remoteUrl()
+        if (url.isBlank() || isFullScreen) {
+            mobileQrOverlay?.visibility = View.GONE
+            return
+        }
+        // 同一地址下切页面不重建，只重新定位，避免闪烁
+        if (mobileQrOverlay != null && mobileQrUrl == url) {
+            positionMobileQrOverlay()
+            return
+        }
         mobileQrOverlay?.let { root.removeView(it) }
         mobileQrOverlay = null
-        if (prefs()?.getBoolean(KEY_SHOW_MOBILE_QR, false) != true) return
-        val url = remoteUrl()
-        if (url.isBlank()) return
+        val width = dp(if (compactUi) 118 else 156)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(6), dp(6), dp(6), dp(4))
-            setBackgroundColor(Color.argb(205, 255, 255, 255))
-            addView(ImageView(this@MainActivity).apply {
-                setImageBitmap(qrBitmap(url, dp(112)))
-                contentDescription = "手机点歌二维码"
-            }, LinearLayout.LayoutParams(dp(116), dp(116)))
-            addView(TextView(this@MainActivity).apply {
-                text = "手机点歌"
-                textSize = 13f
-                gravity = Gravity.CENTER
-                setTextColor(Color.rgb(59, 18, 92))
-            }, LinearLayout.LayoutParams(-1, dp(24)))
+            setPadding(dp(8), dp(8), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.argb(238, 255, 255, 255))
+                setStroke(dp(1), Color.argb(38, 0, 0, 0))
+            }
+            addView(
+                ImageView(this@MainActivity).apply {
+                    setImageBitmap(qrBitmap(url, width - dp(16)))
+                    contentDescription = "手机点歌二维码"
+                },
+                LinearLayout.LayoutParams(width - dp(16), width - dp(16)),
+            )
+            addView(
+                TextView(this@MainActivity).apply {
+                    text = "手机扫码点歌"
+                    textSize = if (compactUi) 11f else 12f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.rgb(59, 18, 92))
+                },
+                LinearLayout.LayoutParams(-1, dp(if (compactUi) 18 else 22)),
+            )
             setOnClickListener { showMobileRemoteDialog() }
+            isClickable = true
+            isFocusable = false
         }
-        val params = FrameLayout.LayoutParams(dp(128), dp(152), Gravity.END or Gravity.BOTTOM).apply {
-            rightMargin = dp(20)
-            bottomMargin = dp(76)
-        }
-        root.addView(box, params)
-        // 二维码浮层是展示型表面: 被焦点填充盖住会直接遮掉二维码。
-        TvFocusStyler.suppressFill(box)
+        root.addView(box, FrameLayout.LayoutParams(width, width + dp(if (compactUi) 26 else 30)))
         mobileQrOverlay = box
+        mobileQrUrl = url
+        // 展示型表面：被焦点填充刷色会直接遮掉二维码。
+        TvFocusStyler.suppressFill(box, focusable = false)
+        // 播放窗口由 applyPlayerBounds 按宿主位置移动，二维码跟着它走。
+        player?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionMobileQrOverlay() }
+        positionMobileQrOverlay()
+    }
+
+    private fun positionMobileQrOverlay() {
+        val box = mobileQrOverlay ?: return
+        val video = player ?: return
+        if (isFullScreen) {
+            box.visibility = View.GONE
+            return
+        }
+        val videoParams = video.layoutParams as? FrameLayout.LayoutParams ?: return
+        val boxParams = box.layoutParams as? FrameLayout.LayoutParams ?: return
+        // 窗口太小（列表页的小预览）时不显示，避免挡住内容
+        if (videoParams.width < dp(420) || videoParams.height < dp(280)) {
+            box.visibility = View.GONE
+            return
+        }
+        val margin = dp(14)
+        boxParams.leftMargin = videoParams.leftMargin + videoParams.width - boxParams.width - margin
+        boxParams.topMargin = videoParams.topMargin + videoParams.height - boxParams.height - margin
+        box.layoutParams = boxParams
+        box.visibility = View.VISIBLE
+        box.bringToFront()
     }
 
     /** 全屏播放时固定显示在右上角的小型手机点歌二维码。 */
@@ -3650,20 +3698,6 @@ class MainActivity : AppCompatActivity() {
         // 同手机点歌二维码: 展示型表面不做焦点填充。
         TvFocusStyler.suppressFill(box)
         fullScreenQrOverlay = box
-    }
-
-    private fun showMobileRemoteSettings() {
-        val enabled = prefs()?.getBoolean(KEY_SHOW_MOBILE_QR, false) == true
-        AlertDialog.Builder(this)
-            .setTitle("手机点歌")
-            .setSingleChoiceItems(arrayOf("仅在菜单中显示二维码", "播放页右下角显示二维码"), if (enabled) 1 else 0) { dialog, which ->
-                prefs()?.edit()?.putBoolean(KEY_SHOW_MOBILE_QR, which == 1)?.apply()
-                updateMobileQrOverlay()
-                dialog.dismiss()
-            }
-            .setNeutralButton("查看二维码") { _, _ -> showMobileRemoteDialog() }
-            .setNegativeButton("关闭", null)
-            .create().showForTv()
     }
 
     private fun startRemoteServer() {
@@ -7735,6 +7769,7 @@ class MainActivity : AppCompatActivity() {
         if (host == null) return
         activePlayerHost = host
         if (!isFullScreen) playerLayerRoot?.invalidate()
+        updateMobileQrOverlay()
     }
 
     private fun openHomeCatalog(action: () -> Unit) {
@@ -11812,7 +11847,6 @@ class MainActivity : AppCompatActivity() {
         private val DIVIDER = Color.argb(80, 241, 241, 241)
         private const val PREFS = "ktv"
         private const val KEY_CATALOG_URL = "catalog_url"
-        private const val KEY_SHOW_MOBILE_QR = "show_mobile_qr"
         private const val REQUEST_MIC_PERMISSION = 12
 
         private const val TAG = "MainActivity"
