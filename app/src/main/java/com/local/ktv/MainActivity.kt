@@ -5486,13 +5486,6 @@ class MainActivity : AppCompatActivity() {
                 playLocalFile(song)
             } else {
                 playbackPreparing = true
-                // 流式直读：共享/电脑端上的歌不落盘，直接把 URL 交给播放器。
-                val streamUrl = streamUrlFor(song)
-                if (streamUrl != null) {
-                    toast("加载中: " + song.title + "...")
-                    playStreamUrl(song, streamUrl)
-                    return
-                }
                 // 统一使用支持断点续传和下载地址重试的下载管理器。
                 if (isDownloading(song)) {
                     showDownloadProgressFor(song)
@@ -5504,37 +5497,6 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (e: Exception) {
             toast("播放失败：" + e.message)
-        }
-    }
-
-    /**
-     * 能直接交给播放器播的流地址。共享歌走本机回环代理（支持 Range），
-     * 电脑端上的歌走 `/files`。拿不到返回 null，调用方回退到「先下载再播」。
-     */
-    private fun streamUrlFor(song: Song?): String? {
-        if (song == null || song.remote) return null
-        // 共享优先：本机代理直读，不经过电脑端
-        songSources.smb.urlFor(song.filename)?.let { return it }
-        song.smbPath?.let { path -> songSources.smb.proxyUrl(path)?.let { return it } }
-        // 电脑端 /files/{name}（电脑端不可用时 fileUrl 返回 null）
-        return library.catalog.fileUrl(song.filename)
-    }
-
-    /** 直接把流地址交给 IJK 播，不落盘。失败由 onError 降级成下载。 */
-    private fun playStreamUrl(song: Song, url: String) {
-        try {
-            playbackPreparing = true
-            Log.i(TAG, "playStreamUrl song=${stableId(song)} url=$url")
-            player!!.stopPlayback()
-            setupPlayerListeners(song, 0, playbackGeneration)
-            player!!.setVideoURI(Uri.parse(url))
-            if (playWhenPrepared) player!!.start()
-        } catch (e: Exception) {
-            playbackPreparing = false
-            Log.e(TAG, "playStreamUrl error: " + e.message, e)
-            toast("流播放失败，改为下载：" + song.title)
-            playbackPreparing = true
-            fetchSong(song)
         }
     }
 
@@ -5754,17 +5716,7 @@ class MainActivity : AppCompatActivity() {
                     (if (hasPlayableLocalFile(song)) " local" else " stream"),
             )
             val failing = song
-            val localReady = failing != null && hasPlayableLocalFile(failing)
-            if (failing != null && !localReady && !failing.remote && songRetryCount == 0) {
-                // 流地址播不动（网络 / 代理 / 解码）：只降级一次，改成「下载后播」，
-                // 下载完由 onDownloadComplete 的 switchToLocalPlayback 接着播当前位置。
-                songRetryCount = 1
-                toast("流播放失败，改为下载：" + failing.title)
-                playbackPreparing = true
-                fetchSong(failing)
-                return@OnErrorListener true
-            }
-            if (songRetryCount < 2 && failing != null && (localReady || hasPlayableLocalFile(failing))) {
+            if (songRetryCount < 2 && failing != null && hasPlayableLocalFile(failing)) {
                 songRetryCount++
                 val retry = songRetryCount
                 main.postDelayed(Runnable {
@@ -11246,12 +11198,6 @@ class MainActivity : AppCompatActivity() {
     private fun addToQueue(song: Song) {
         if (orderQueue!!.contains(song)) {
             toast("已在列表中: " + song.title)
-            return
-        }
-        // 共享 / 电脑端能直接出流的歌：直接进已点，播放时按需读取，不落盘。
-        // 收藏点歌走的就是这条，避免每点一次就下载一份缓存。
-        if (!isSongReadyForQueue(song) && streamUrlFor(song) != null) {
-            addReadySongToQueue(song)
             return
         }
         if (!isSongReadyForQueue(song)) {
