@@ -48,7 +48,7 @@ object SongOkDownloadManager {
     @JvmStatic
     fun getLocalFile(song: Song): File {
         val fileName = song.filename?.takeIf(String::isNotEmpty) ?: "${song.id}.ts"
-        return File("${MuseDatabase.VIDEO_ROOT}/${MuseDatabase.CLOUD_SONG_DIR}", fileName)
+        return File("${SongCatalog.VIDEO_ROOT}/${SongCatalog.CLOUD_SONG_DIR}", fileName)
     }
 
     @JvmStatic
@@ -183,7 +183,20 @@ object SongOkDownloadManager {
             cause is java.io.InterruptedIOException
     }
 
+    /**
+     * 外部地址来源（局域网点歌）。返回非空地址时直接使用，不再走歌曲源取址 ——
+     * 歌曲由电脑端下载并校验，电视端只负责从电脑拉取（地址稳定，重试时不需要重新取址）。
+     */
+    fun interface UrlProvider {
+        fun downloadUrl(song: Song, forceRefresh: Boolean): String?
+    }
+
+    @JvmStatic
+    @Volatile
+    var urlProvider: UrlProvider? = null
+
     private fun buildDownloadUrl(song: Song, forceRefresh: Boolean = false): String {
+        urlProvider?.downloadUrl(song, forceRefresh)?.let { return it }
         // 广告过滤已按需求全部移除: 缓存地址与取址结果原样使用, 不再校验域名/文件名。
         val musicNoFromFile = song.filename?.removeSuffix(".ts")?.removeSuffix(".ls")?.takeIf { it.isNotBlank() }
         val musicNo = musicNoFromFile ?: song.id

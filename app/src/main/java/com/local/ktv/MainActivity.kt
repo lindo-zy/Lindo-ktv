@@ -227,15 +227,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 健康快照：版本 / 在线 / 可用空间 / 曲库文件 —— 单行，便于按 HEALTH 检索。 */
+    /** 健康快照：版本 / 在线 / 可用空间 / 曲库服务 —— 单行，便于按 HEALTH 检索。 */
     private fun logHealthSnapshot() {
         runCatching {
-            val db = AppPaths.databaseFile
-            val freeGb = AppPaths.databaseDir.usableSpace / 1024.0 / 1024.0 / 1024.0
+            val freeGb = AppPaths.videoDir.usableSpace / 1024.0 / 1024.0 / 1024.0
+            val catalog = library.catalog
+            val info = catalog.serverInfo()
             MiliLog.notice(
                 "HEALTH ver=${BuildConfig.VERSION_NAME} online=${KtvNetworkMonitor.online}" +
                     " free=${String.format(Locale.ROOT, "%.2f", freeGb)}GB" +
-                    " dbExist=${db.exists()} dbMB=${db.length() / 1024 / 1024}" +
+                    " lan=${catalog.isAvailable()} server=${catalog.serverDisplayHost()}" +
+                    " songs=${info?.songs ?: -1} pcCached=${info?.songsCached ?: -1}" +
+                    " localSongs=${randomCandidates.size}" +
+                    " smbSongs=${songSources.smb.songCount} usbSongs=${songSources.usbCount}" +
                     " root=${AppPaths.root.absolutePath}",
             )
         }
@@ -253,16 +257,80 @@ class MainActivity : AppCompatActivity() {
      */
     val downloads: MutableList<DownloadTask> = ArrayList<DownloadTask>()
 
+    // ===== 局域网点歌：曲库与歌曲文件都由电脑端服务提供（电视端只做展示与播放）=====
+    private val lanListener = object : LanSongFetcher.Listener {
+        override fun onLanPrepareStarted(song: Song, status: LanServerClient.SongStatus) =
+            onLanPrepareProgress(song, status)
+
+        override fun onLanPrepareProgress(song: Song, status: LanServerClient.SongStatus) {
+            main.post {
+                val percent = status.progressPercent()
+                downloads.firstOrNull { stableId(it.song) == stableId(song) }?.let { task ->
+                    if (task.progress == percent && task.state == "电脑下载中") return@post
+                    task.progress = percent
+                    task.state = "电脑下载中"
+                }
+                refreshSongAdapter()
+                if (currentTabIndex == 6) loadDownloadedList()
+                if (currentSong?.equals(song) == true && playbackPreparing) showLanPrepareProgress(song, percent)
+            }
+        }
+
+        override fun onLanReady(song: Song) {
+            main.post {
+                downloads.firstOrNull { stableId(it.song) == stableId(song) }?.let { task ->
+                    task.state = "下载中"
+                    task.progress = 0
+                }
+                downloadSong(song)
+            }
+        }
+
+        override fun onLanFailed(song: Song, error: String) {
+            MiliLog.warn("LAN-SONG prepare failed 编号=${song.filename} 标题=${song.title} 详情=$error")
+            main.post { onSongFetchFailed(song, error) }
+        }
+    }
+
+    private val lanFetcher = LanSongFetcher(
+        clientProvider = { library.catalog.httpClient() },
+        listener = lanListener,
+    )
+
+    /**
+     * 歌曲文件的三个外部来源，查找顺序：本机已下载 → U 盘 → 局域网共享（SMB）→ 电脑端服务。
+     * U 盘上的同名文件原地播放；共享上的经本机回环代理拉到本机；都没有才让电脑端准备。
+     */
+    // 口令按需从设置里读（App 一启动就能创建这个对象，不必等设置加载完）
+    private val songSources = SongSources { store.smbProxyToken.ifEmpty { SmbStreamProxy.newToken() } }
+
+    /** 用户刚在设置里保存 / 扫描过共享：这一轮的结果要提示出来（后台自动重试的不提示）。 */
+    private var smbAnnounceResult = false
+
+    /** 没连上曲库服务时每 15 秒在后台试一次（电脑稍后开机 / 换 IP 后能自动恢复）。 */
+    private val CATALOG_RETRY_MS = 15_000L
+    private val catalogRetryRunnable = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            if (!library.catalog.isAvailable() && !catalogConnectRunning) connectCatalog("retry", quiet = true)
+            // 共享（NAS）可能比电视晚开机：失败后隔两分钟在后台再试一次
+            if (songSources.smb.shouldRetry()) songSources.smb.connectAndScan()
+            main.postDelayed(this, CATALOG_RETRY_MS)
+        }
+    }
+
     private var content: LinearLayout? = null
     private var nav: LinearLayout? = null
     private var header: TextView? = null
     private var status: TextView? = null
     private var progress: ProgressBar? = null
-    private var databaseLoadingOverlay: FrameLayout? = null
-    private var databaseLoadingText: TextView? = null
-    private var databaseLoadingProgress: ProgressBar? = null
-    private var databaseRetryButton: TextView? = null
-    @Volatile private var databaseBootstrapRunning = false
+    private var bootLoadingOverlay: FrameLayout? = null
+    private var bootLoadingText: TextView? = null
+    private var bootLoadingProgress: ProgressBar? = null
+    private var bootRetryButton: TextView? = null
+    @Volatile private var catalogConnectRunning = false
+    /** 上一次记进远程日志的「曲库连接失败」（只在 io 线程里读写，见 [connectCatalog]）。 */
+    private var lastCatalogFailureLog: String? = null
     private var player: KtvVideoView? = null
 
     /** 播放器控制层(叠加在 player 之上)  */
@@ -345,7 +413,7 @@ class MainActivity : AppCompatActivity() {
     private fun browsePageSize(): Int = when (browseMode) {
         "rank" -> 6
         "singer_list" -> 8
-        else -> MuseDatabase.PAGE_SIZE
+        else -> SongCatalog.PAGE_SIZE
     }
 
     /** 当前浏览类型:"hot"/"language"/"wordcount"/"singer"/"search"  */
@@ -463,6 +531,25 @@ class MainActivity : AppCompatActivity() {
         }
         store.load()
         loadStateFromStore()
+        // 曲库只走局域网里电脑端的点歌服务：先按上次保存的地址配置，启动流程再去连接 / 搜索。
+        library.catalog.configure(store.lanServerUrl)
+        // 歌曲文件：共享（SMB）上有的从共享拉，其余由电脑端提供（它已下载并校验好）；都不再走歌曲源取址。
+        SongOkDownloadManager.urlProvider = SongOkDownloadManager.UrlProvider { song, _ ->
+            if (song.remote) null else songSources.downloadUrl(song.filename) { library.catalog.fileUrl(it) }
+        }
+        // 本机代理的口令每次安装固定：共享歌曲的下载地址跨重启不变，下到一半的歌重启后能接着下
+        if (store.smbProxyToken.isBlank()) {
+            store.smbProxyToken = SmbStreamProxy.newToken()
+            runCatching { store.save() }
+        }
+        songSources.smb.logSink = { level, message ->
+            if (level == "warn") MiliLog.warn(message) else MiliLog.notice(message)
+        }
+        songSources.smb.onStateChanged = { main.post { onSmbStateChanged() } }
+        applySmbConfig()
+        runCatching { songSources.smb.startProxy(SmbStreamProxy.DEFAULT_PORT) }
+            .onFailure { MiliLog.warn("SMB-PROXY 本机代理启动失败 详情=${it.message}") }
+        if (songSources.smb.isConfigured) songSources.smb.connectAndScan()
         stateDatabase = KtvStateDatabase(applicationContext)
         if (clearDownloadsOnBoot) clearDownloadedFilesOnBoot()
         val restoredState = runCatching {
@@ -535,9 +622,9 @@ class MainActivity : AppCompatActivity() {
             // (与"点歌列表播放完毕自动随机本地歌曲"同一逻辑), 避免开机后空白等待。
             startupRandomPending = true
         }
-        // Keep initialization on the loading state until the external catalog is ready.
         SongApiClient.init(this)  // 主线程初始化 JS Bridge
-        initializeDatabase()
+        connectCatalog("startup")
+        main.postDelayed(catalogRetryRunnable, CATALOG_RETRY_MS)
         startRemoteServer()
         updateMobileQrOverlay()
         // 广告过滤已按需求全部移除: 启动时不再清理任何"注入广告副本"本地文件。
@@ -651,27 +738,54 @@ class MainActivity : AppCompatActivity() {
         main.postDelayed({ micActivator.restart() }, 300L)
     }
 
-    private fun initializeDatabase() {
-        if (databaseBootstrapRunning) return
-        databaseBootstrapRunning = true
-        lastDatabaseProgressText = ""
-        showDatabaseLoading(true, "正在初始化曲库...", null)
+    /**
+     * 连接电脑端的曲库服务 —— App 唯一的曲库来源（电视端不再保存 muse.db）。
+     *
+     * 先连上次用的地址；连不上（电脑换了 IP、路由器重新分配等）就在局域网里搜一台，
+     * 搜到后记住新地址。两边都失败时照常进首页，并提示怎么启动服务。
+     * [quiet] 为 true 表示后台重连（不挡界面），用于定时重试、网络恢复和设置页里的操作。
+     */
+    private fun connectCatalog(reason: String, quiet: Boolean = false, onDone: ((Boolean) -> Unit)? = null) {
+        if (catalogConnectRunning) return
+        catalogConnectRunning = true
+        if (!quiet) showBootLoading(true, "正在连接电脑端曲库...", null)
         io.execute {
-            // 曲库数据库只允许手动安装：启动时不再联网检查/下载（库文件约 1GB）。
-            // 未安装时正常进入首页，同时弹出手动安装入口（在线安装 / 从 U 盘安装）。
-            val ok = library.muse.open()
+            val ok = connectCatalogBlocking()
             if (!ok) {
-                Log.i(TAG, "曲库未安装：跳过自动同步（本版起数据库只支持手动安装）")
-                MiliLog.info("DB not installed, auto sync disabled")
+                // 持久状态只记一次：电脑没开机时每 15 秒重试一次，同样的失败不重复刷远程日志
+                val message = "LAN-CATALOG connect failed reason=$reason saved=${store.lanServerUrl} ${library.catalog.lastError}"
+                if (message != lastCatalogFailureLog) {
+                    lastCatalogFailureLog = message
+                    MiliLog.warn(message)
+                }
+            } else {
+                lastCatalogFailureLog = null // 恢复过一次之后，下一次失败要重新记
             }
-
-            val count = if (ok) library.muse.songCount() else 0
-            if (ok) warmRemoteBrowseCache(count)
             main.post {
-                databaseBootstrapRunning = false
-                if (ok) {
+                catalogConnectRunning = false
+                if (!quiet) showBootLoading(false, "", null)
+                if (onDone != null) {
+                    onDone(ok)
+                } else if (ok) {
+                    onCatalogConnected(goHome = !quiet)
+                } else if (!quiet) {
+                    showHomePage()
+                    showCatalogServerPrompt()
+                } else {
+                    status?.text = "电脑端曲库未连接"
+                }
+            }
+        }
+    }
+
+    /** 连上电脑端曲库后：刷新本地歌曲；[goHome] 时回到首页，否则把等待曲库的页面补上。 */
+    private fun onCatalogConnected(goHome: Boolean) {
+        io.execute {
+            library.catalog.serverInfo()?.songs?.takeIf { it >= 0 }?.let { count -> warmRemoteBrowseCache(count) }
+            main.post {
+                refreshLanStatus()
+                if (goHome) {
                     refreshLibrary {
-                        showDatabaseLoading(false, "", null)
                         showHomePage()
                         if (catalogRefreshPending) refreshCurrentCatalogPage()
                         // 启动自动随机播放: 仅当启动时无恢复播放/空队列且允许顺序播放时触发一次。
@@ -682,42 +796,16 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                } else {
-                    showDatabaseLoading(false, "", null)
-                    showHomePage()
-                    showDatabaseInstallPrompt()
+                } else if (catalogRefreshPending) {
+                    refreshCurrentCatalogPage()
                 }
             }
         }
     }
 
-    /**
-     * 最近一次真正刷到界面上的曲库进度文案。
-     *
-     * ⚠️ 曲库下载是 430MB，会回调约 1700 次；每次都在主线程做「改文本 + 改进度 + 置顶视图」
-     * 会把 UI 线程压死（表现为界面卡死、进度停滞，整机 CPU 被布局任务吃掉后下载本身也变慢）。
-     * 因此这里按**最终显示文案**去重：既能挡掉高频分块回调，又能让「正在解压曲库 xxxMB」
-     * 这类明细正常刷新。
-     */
-    @Volatile private var lastDatabaseProgressText = ""
-
-    private fun showDatabaseDownloadProgress(value: Int, detail: String?) {
-        val percent = value.coerceIn(0, 100)
-        val phase = when {
-            percent < 80 -> "正在下载曲库"
-            percent < 90 -> "正在解压曲库"
-            percent < 100 -> "正在校验曲库"
-            else -> "曲库就绪"
-        }
-        val text = detail ?: "$phase $percent%"
-        if (text == lastDatabaseProgressText) return
-        lastDatabaseProgressText = text
-        main.post { showDatabaseLoading(true, text, percent) }
-    }
-
     private fun warmRemoteBrowseCache(count: Int) {
-        val pageSize = MuseDatabase.PAGE_SIZE
-        val songs = library.muse.hotSongs(0, pageSize * 2)
+        val pageSize = SongCatalog.PAGE_SIZE
+        val songs = library.catalog.hotSongs(0, pageSize * 2)
         synchronized(browseCountCache) { browseCountCache["hot\u0001\u0001全部\u0001"] = count }
         songs.chunked(pageSize).forEachIndexed { page, pageSongs ->
             val key = BrowseCacheKey("hot", "", "全部", "", page, pageSize)
@@ -753,7 +841,10 @@ class MainActivity : AppCompatActivity() {
             MiliLog.info("RANDOM-CLEAR app exit")
         }
         remoteServer.stop()
-        library.muse.close()
+        main.removeCallbacks(catalogRetryRunnable)
+        lanFetcher.shutdown()
+        songSources.smb.close()
+        library.catalog.close()
         stateIo.shutdown()
         runCatching { stateIo.awaitTermination(2, TimeUnit.SECONDS) }
         if (::stateDatabase.isInitialized) stateDatabase.close()
@@ -1219,9 +1310,9 @@ class MainActivity : AppCompatActivity() {
         left.addView(sectionTitle("分类"))
         // 分类按钮:优先使用数据库语种,回退到本地分类
         val cats: MutableList<String?> = ArrayList<String?>()
-        if (library.muse.isAvailable()) {
+        if (library.catalog.isAvailable()) {
             cats.add("全部")
-            cats.addAll(library.muse.languages())
+            cats.addAll(library.catalog.languages())
             cats.add("本地")
             cats.add("网络")
         } else {
@@ -1230,7 +1321,7 @@ class MainActivity : AppCompatActivity() {
         for (item in cats) {
             left.addView(button(item, View.OnClickListener { v: View? ->
                 val cat = (v as TextView).getText().toString()
-                if (library.muse.isAvailable() && ("本地" != cat) && ("网络" != cat)) {
+                if (library.catalog.isAvailable() && ("本地" != cat) && ("网络" != cat)) {
                     browseMode = "language"
                     browseParam = cat
                     browsePage = 0
@@ -1301,7 +1392,7 @@ class MainActivity : AppCompatActivity() {
         })
         center.addView(songList, LinearLayout.LayoutParams(-1, 0, 1f))
         // 默认加载热门歌曲第一页
-        if (library.muse.isAvailable()) {
+        if (library.catalog.isAvailable()) {
             browseMode = "hot"
             browseParam = ""
             browsePage = 0
@@ -1359,7 +1450,7 @@ class MainActivity : AppCompatActivity() {
         songs.addView(songList, LinearLayout.LayoutParams(-1, 0, 1f))
         singers.setOnItemClickListener(OnItemClickListener { p: AdapterView<*>?, v: View?, pos: Int, id: Long ->
             val singer = adapter.getItem(pos)
-            if (library.muse.isAvailable()) {
+            if (library.catalog.isAvailable()) {
                 browseMode = "singer"
                 browseParam = singer
                 browsePage = 0
@@ -1373,7 +1464,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
         // 歌手分类:优先使用数据库区域
-        if (library.muse.isAvailable()) {
+        if (library.catalog.isAvailable()) {
             val groups =
                 arrayOf<String?>("全部歌手", "大陆", "港台", "外国", "中国", "男", "女", "组合")
             for (group in groups) {
@@ -1423,7 +1514,7 @@ class MainActivity : AppCompatActivity() {
      * @param group   分类组名(全部歌手/大陆/港台/外国/中国/男/女/组合)
      */
     private fun populateSingerListFromDb(adapter: ArrayAdapter<String?>, group: String?) {
-        if (!library.muse.isAvailable()) return
+        if (!library.catalog.isAvailable()) return
         adapter.clear()
         busy(true, "正在加载歌手...")
         io.execute(Runnable {
@@ -1436,7 +1527,7 @@ class MainActivity : AppCompatActivity() {
             else if ("男" == group) type = "男"
             else if ("女" == group) type = "女"
             else if ("组合" == group) type = "组合"
-            val result: MutableList<Array<String?>> = library.muse.singers(area, type, 0, 200)
+            val result: MutableList<Array<String?>> = library.catalog.singers(area, type, 0, 200)
             main.post(Runnable {
                 for (s in result) adapter.add(s[1]) // s[1] 是歌手名
                 busy(false, "加载了 " + result.size + " 位歌手")
@@ -1451,16 +1542,16 @@ class MainActivity : AppCompatActivity() {
         content!!.addView(left, LinearLayout.LayoutParams(dp(230), -1))
         left.addView(sectionTitle("语种"))
         val langs: MutableList<String?> = ArrayList<String?>()
-        if (library.muse.isAvailable()) {
+        if (library.catalog.isAvailable()) {
             langs.add("全部")
-            langs.addAll(library.muse.languages())
+            langs.addAll(library.catalog.languages())
         } else {
             langs.addAll(library.languages())
         }
         for (language in langs) {
             left.addView(button(language, View.OnClickListener { v: View? ->
                 val lang = (v as TextView).getText().toString()
-                if (library.muse.isAvailable()) {
+                if (library.catalog.isAvailable()) {
                     browseMode = "language"
                     browseParam = lang
                     browsePage = 0
@@ -1502,7 +1593,7 @@ class MainActivity : AppCompatActivity() {
             true
         })
         right.addView(songList, LinearLayout.LayoutParams(-1, 0, 1f))
-        if (library.muse.isAvailable()) {
+        if (library.catalog.isAvailable()) {
             browseMode = "language"
             browseParam = "全部"
             browsePage = 0
@@ -1522,7 +1613,7 @@ class MainActivity : AppCompatActivity() {
         for (group in groups) {
             left.addView(button(group, View.OnClickListener { v: View? ->
                 val g = (v as TextView).getText().toString()
-                if (library.muse.isAvailable()) {
+                if (library.catalog.isAvailable()) {
                     val wc = if ("一字" == g) 1 else if ("二字" == g) 2 else if ("三字" == g)
                         3
                     else
@@ -1568,7 +1659,7 @@ class MainActivity : AppCompatActivity() {
             true
         })
         right.addView(songList, LinearLayout.LayoutParams(-1, 0, 1f))
-        if (library.muse.isAvailable()) {
+        if (library.catalog.isAvailable()) {
             browseMode = "wordcount"
             browseParam = "0"
             browsePage = 0
@@ -1612,7 +1703,7 @@ class MainActivity : AppCompatActivity() {
             true
         })
         panel.addView(songList, LinearLayout.LayoutParams(-1, 0, 1f))
-        if (library.muse.isAvailable()) {
+        if (library.catalog.isAvailable()) {
             browseMode = "hot"
             browseParam = ""
             browsePage = 0
@@ -2066,7 +2157,7 @@ class MainActivity : AppCompatActivity() {
                 addSettingsItem(
                     content,
                     "曲库",
-                    if (library.muse.isAvailable()) "已加载 (" + library.muse.songCount() + " 首)" else "未加载",
+                    if (library.catalog.isAvailable()) "已加载 (" + library.catalog.songCount() + " 首)" else "未加载",
                     null
                 )
             }
@@ -3840,6 +3931,8 @@ class MainActivity : AppCompatActivity() {
         updateFullScreenQrOverlay()
         val retried = SongOkDownloadManager.retryNetworkFailed()
         MiliLog.notice("NET-REFRESH reason=$reason retried=$retried")
+        if (!library.catalog.isAvailable()) connectCatalog("network:$reason", quiet = true)
+        if (songSources.smb.shouldRetry()) songSources.smb.connectAndScan()
         if (retried > 0) {
             status?.text = "网络已恢复，正在重试 $retried 首未完成的下载"
             if (notify) toast("网络已恢复，正在重试 $retried 首未完成的下载")
@@ -4034,9 +4127,9 @@ class MainActivity : AppCompatActivity() {
                 runCatching { JSONObject(json) }.getOrNull()?.let { return it }
             }
         }
-        val songs = if (library.muse.isAvailable() && keyword.isNotBlank()) {
-            if (type == "singer") library.muse.searchSongsBySingerKeyword(keyword, offset, pageSize + 1)
-            else library.muse.searchSongs(keyword, offset, pageSize + 1)
+        val songs = if (library.catalog.isAvailable() && keyword.isNotBlank()) {
+            if (type == "singer") library.catalog.searchSongsBySingerKeyword(keyword, offset, pageSize + 1)
+            else library.catalog.searchSongs(keyword, offset, pageSize + 1)
         } else {
             library.allSongs().asSequence().filter { song ->
                 isVisibleSong(song) && keyword.isNotBlank() && if (type == "singer") {
@@ -4064,8 +4157,8 @@ class MainActivity : AppCompatActivity() {
         val page = (query["page"]?.toIntOrNull() ?: 1).coerceAtLeast(1)
         val pageSize = (query["pageSize"]?.toIntOrNull() ?: 10).coerceIn(1, 30)
         val offset = (page - 1) * pageSize
-        val songs = if (library.muse.isAvailable()) {
-            library.muse.hotSongs(offset, pageSize + 1)
+        val songs = if (library.catalog.isAvailable()) {
+            library.catalog.hotSongs(offset, pageSize + 1)
         } else {
             library.allSongs().asSequence().filter(::isVisibleSong)
                 .sortedByDescending { it.playCount }.drop(offset).take(pageSize + 1).toMutableList()
@@ -4894,7 +4987,7 @@ class MainActivity : AppCompatActivity() {
     private fun filterSongs(category: String?, query: String?) {
         val q = if (query == null) "" else query.trim { it <= ' ' }
         // 优先使用数据库搜索(64 万+歌曲)
-        if (library.muse.isAvailable() && !q.isEmpty()) {
+        if (library.catalog.isAvailable() && !q.isEmpty()) {
             browseMode = "search"
             browseParam = q
             browsePage = 0
@@ -4952,13 +5045,9 @@ class MainActivity : AppCompatActivity() {
         handleSong(song)
     }
 
-    val muse: MuseDatabase
-        /**
-         * 获取 Muse 曲库数据库访问层(供 Fragment 查询歌曲/歌手/排行)。
-         * 
-         * @return 全局 MuseDatabase 实例
-         */
-        get() = library.muse
+    /** 曲库查询层（只走局域网里电脑端的点歌服务）。 */
+    val catalog: SongCatalog
+        get() = library.catalog
 
     val playbackPosition: Int
         get() {
@@ -5158,10 +5247,31 @@ class MainActivity : AppCompatActivity() {
      * （`localSongInventory()` / `SongOkDownloadManager.isDownloaded()`）完成。
      */
     private fun hasPlayableLocalFile(song: Song?): Boolean {
-        val path = song?.path?.takeIf { it.isNotEmpty() } ?: return false
-        val file = File(path)
-        return file.isFile && file.length() >= SongFileValidator.MIN_VALID_FILE_SIZE
+        if (song == null) return false
+        var path = song.path?.takeIf { it.isNotEmpty() }
+        if (path == null || !File(path).isFile) {
+            // 路径没了（从没下载过、U 盘换过插口或被拔掉）：看 U 盘上有没有同名的曲库文件
+            path = adoptUsbSongFile(song) ?: return false
+        }
+        return File(path).length() >= SongFileValidator.MIN_VALID_FILE_SIZE
     }
+
+    /**
+     * U 盘上有同名的曲库文件就直接用它：原地播放，不复制到本机（也不占本机空间）。
+     * 找到时写回 [Song.path] 并返回；没有返回 null。只做内存查表加一次 stat，主线程可调。
+     */
+    private fun adoptUsbSongFile(song: Song): String? {
+        if (song.remote || song.filename.isNullOrEmpty()) return null
+        val file = songSources.usbFile(song.filename, SongFileValidator.MIN_VALID_FILE_SIZE) ?: return null
+        song.path = file.absolutePath
+        return song.path
+    }
+
+    /** 是不是本机歌曲目录里的文件（只有这些 App 才可以删）；U 盘等外置存储上的不算。 */
+    private fun isManagedSongFile(file: File): Boolean = runCatching {
+        val root = downloadedSongDirectory().canonicalFile
+        file.canonicalFile.path.startsWith(root.path + File.separator)
+    }.getOrDefault(false)
 
     private fun play(song: Song?) {
         if (player == null) player = videoBackground
@@ -5202,7 +5312,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 toast("加载中: " + song.title + "...")
                 showDownloadProgressFor(song)
-                startDownloadAndPlay(song)
+                fetchSong(song)
             }
         } catch (e: Exception) {
             toast("播放失败：" + e.message)
@@ -5222,10 +5332,11 @@ class MainActivity : AppCompatActivity() {
             val inspection = SongFileValidator.inspect(f, SongFileValidator.requiresTransportStream(f))
             if (!inspection.valid) {
                 Log.w(TAG, "Invalid local file: ${song.path}, ${inspection.reason}")
-                if (f.exists()) runCatching { f.delete() }
+                // 只删本机歌曲目录里的坏文件；U 盘上的文件不动（删了用户就拿不回来），改走重新下载
+                if (isManagedSongFile(f) && f.exists()) runCatching { f.delete() }
                 song.path = null
                 toast("本地文件丢失，重新下载...")
-                startDownloadAndPlay(song)
+                fetchSong(song)
                 return
             }
             Log.i(
@@ -5494,7 +5605,7 @@ class MainActivity : AppCompatActivity() {
         busy(true, "正在从云端下载:" + song.title)
         io.execute(Runnable {
             val target =
-                File(MuseDatabase.VIDEO_ROOT + "/" + MuseDatabase.CLOUD_SONG_DIR, song.filename)
+                File(SongCatalog.VIDEO_ROOT + "/" + SongCatalog.CLOUD_SONG_DIR, song.filename)
             try {
                 File(target.getParent()).mkdirs()
                 downloadToFile(url, target, task, 0, 100)
@@ -5652,6 +5763,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isDownloading(song: Song): Boolean {
+        if (lanFetcher.isFetching(song)) return true
         if (SongOkDownloadManager.isDownloading(song)) {
             return true
         }
@@ -6502,7 +6614,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val array = CatalogClient().fetch(url)
                 library.saveRemote(array)
-                library.scanLocal()
+                scanLocalSongs()
                 main.post(Runnable {
                     busy(false, "网络曲库已同步：" + array.length() + " 首")
                     if (currentTabIndex == 6) loadDownloadedList()
@@ -6519,7 +6631,7 @@ class MainActivity : AppCompatActivity() {
         remoteSearchCache.clear()
         busy(true, "正在扫描曲库...")
         io.execute(Runnable {
-            val locals = library.scanLocal().size
+            val locals = scanLocalSongs().size
             library.loadCachedRemote()
             main.post(Runnable {
                 busy(
@@ -7452,9 +7564,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun openHomeCatalog(action: () -> Unit) {
         when {
-            library.muse.isAvailable() -> action()
-            databaseBootstrapRunning || databaseOperationRunning -> toast("曲库正在处理，请稍候")
-            else -> showDatabaseInstallPrompt()
+            library.catalog.isAvailable() -> action()
+            catalogConnectRunning -> toast("正在连接电脑端曲库，请稍候")
+            else -> showCatalogServerPrompt()
         }
     }
 
@@ -7687,7 +7799,7 @@ class MainActivity : AppCompatActivity() {
         updateCategories()
         performSearch()
         io.execute {
-            val languages = if (library.muse.isAvailable()) library.muse.languages() else emptyList()
+            val languages = if (library.catalog.isAvailable()) library.catalog.languages() else emptyList()
             main.post {
                 if (currentTabIndex != 0 || searchScope != "song") return@post
                 currentCategories.clear()
@@ -7741,7 +7853,7 @@ class MainActivity : AppCompatActivity() {
         updateCategories()
         loadLocalCatalogPage(rescan = true)
         io.execute {
-            val languages = if (library.muse.isAvailable()) library.muse.languages() else emptyList()
+            val languages = if (library.catalog.isAvailable()) library.catalog.languages() else emptyList()
             main.post {
                 if (currentTabIndex != 10 || searchScope != "local") return@post
                 currentCategories.clear()
@@ -7807,7 +7919,7 @@ class MainActivity : AppCompatActivity() {
         confirm.isEnabled = immediateRecommendations.isNotEmpty()
         confirm.alpha = if (immediateRecommendations.isEmpty()) 0.55f else 1f
         io.execute {
-            val quickSongs = library.muse.quickSongs(30)
+            val quickSongs = library.catalog.quickSongs(30)
             val quickRecommendations = (historySnapshot.asSequence() + queueSnapshot.asSequence() +
                 quickSongs.asSequence() + immediateRecommendations.asSequence())
                 .distinctBy(::stableId)
@@ -7822,7 +7934,7 @@ class MainActivity : AppCompatActivity() {
                 confirm.isEnabled = quickRecommendations.isNotEmpty()
                 confirm.alpha = if (quickRecommendations.isEmpty()) 0.55f else 1f
             }
-            val hotSongs = library.muse.hotSongs(0, 30)
+            val hotSongs = library.catalog.hotSongs(0, 30)
             val recommendations = (historySnapshot.asSequence() + queueSnapshot.asSequence() +
                 hotSongs.asSequence() + immediateRecommendations.asSequence())
                 .distinctBy(::stableId)
@@ -8250,13 +8362,12 @@ class MainActivity : AppCompatActivity() {
         rankPlaylistIds.clear()
         currentCategoryIndex = 0
         updateCategories()
-        if (!library.muse.isAvailable()) {
-            catalogRefreshPending = true
-            busy(true, "曲库加载中...")
+        if (!library.catalog.isAvailable()) {
+            awaitCatalog()
             return
         }
         io.execute {
-            val playlists = library.muse.rankPlaylists()
+            val playlists = library.catalog.rankPlaylists()
             main.post {
                 if (currentTabIndex != 9 || browseMode != "rank") return@post
                 currentCategories.clear()
@@ -8399,9 +8510,8 @@ class MainActivity : AppCompatActivity() {
      * 点击卡片进入该关键词的歌曲聚合列表。
      */
     private fun showKeywordPlaylistPage(keyword: String) {
-        if (!library.muse.isAvailable()) {
-            catalogRefreshPending = true
-            busy(true, "曲库加载中...")
+        if (!library.catalog.isAvailable()) {
+            awaitCatalog()
             return
         }
         searchScope = "none"
@@ -8444,12 +8554,11 @@ class MainActivity : AppCompatActivity() {
      * 组不存在或为空时回退到按关键词搜索分类歌单, 保证永远有可用落点。
      */
     private fun loadTagGroupPage(groupName: String) {
-        if (!library.muse.isAvailable()) {
-            catalogRefreshPending = true
-            busy(true, "曲库加载中...")
+        if (!library.catalog.isAvailable()) {
+            awaitCatalog()
             return
         }
-        if (library.muse.tagGroupPlaylistCount(groupName) <= 0) {
+        if (library.catalog.tagGroupPlaylistCount(groupName) <= 0) {
             openCategoryPlaylistByKeyword(groupName)
             return
         }
@@ -8471,8 +8580,8 @@ class MainActivity : AppCompatActivity() {
         val requestedPage = browsePage
         val pageSize = 12
         io.execute {
-            val playlists = library.muse.tagGroupPlaylists(groupName, requestedPage * pageSize, pageSize)
-            val total = library.muse.tagGroupPlaylistCount(groupName)
+            val playlists = library.catalog.tagGroupPlaylists(groupName, requestedPage * pageSize, pageSize)
+            val total = library.catalog.tagGroupPlaylistCount(groupName)
             main.post {
                 if (requestVersion != browseRequestVersion || browseMode != "tag_group" || browsePage != requestedPage
                 ) return@post
@@ -8518,13 +8627,12 @@ class MainActivity : AppCompatActivity() {
      * 未命中(曲库未同步等)则回退到分类列表页, 保证永远有可用落点。
      */
     private fun openCategoryPlaylistByKeyword(keyword: String) {
-        if (!library.muse.isAvailable()) {
-            catalogRefreshPending = true
-            busy(true, "曲库加载中...")
+        if (!library.catalog.isAvailable()) {
+            awaitCatalog()
             return
         }
         io.execute {
-            val playlists = library.muse.categoryPlaylists(keyword, 0, 1)
+            val playlists = library.catalog.categoryPlaylists(keyword, 0, 1)
             main.post {
                 val first = playlists.firstOrNull()
                 if (first == null) loadCategoryPlaylists() else openCategoryPlaylist(first)
@@ -8540,8 +8648,8 @@ class MainActivity : AppCompatActivity() {
         val requestedQuery = query.trim()
         val pageSize = 12
         io.execute {
-            val playlists = library.muse.categoryPlaylists(requestedQuery, requestedPage * pageSize, pageSize)
-            val total = library.muse.categoryPlaylistCount(requestedQuery)
+            val playlists = library.catalog.categoryPlaylists(requestedQuery, requestedPage * pageSize, pageSize)
+            val total = library.catalog.categoryPlaylistCount(requestedQuery)
             main.post {
                 if (requestVersion != browseRequestVersion || browseMode != "category_list" ||
                     browsePage != requestedPage || activeSearchQuery != requestedQuery
@@ -8587,19 +8695,19 @@ class MainActivity : AppCompatActivity() {
         val requestedQuery = query.trim()
         io.execute {
             val songs = if (requestedQuery.isEmpty()) {
-                library.muse.hotSongs(requestedPage * 6, 6)
+                library.catalog.hotSongs(requestedPage * 6, 6)
             } else {
-                library.muse.searchSongs(requestedQuery, requestedPage * 6, 6)
+                library.catalog.searchSongs(requestedQuery, requestedPage * 6, 6)
             }
             val singers = if (requestedQuery.isEmpty()) {
-                library.muse.singers("", "", requestedPage * 4, 4)
+                library.catalog.singers("", "", requestedPage * 4, 4)
             } else {
-                library.muse.searchSingers(requestedQuery, "", "", requestedPage * 4, 4)
+                library.catalog.searchSingers(requestedQuery, "", "", requestedPage * 4, 4)
             }
             val total = if (requestedQuery.isEmpty()) {
-                library.muse.songCount()
+                library.catalog.songCount()
             } else {
-                library.muse.searchSongCount(requestedQuery)
+                library.catalog.searchSongCount(requestedQuery)
             }
             main.post {
                 if (requestVersion != browseRequestVersion || browseMode != "quick" ||
@@ -8635,9 +8743,9 @@ class MainActivity : AppCompatActivity() {
         showSubPageShell("主页 / 语种")
         setupTabs()
         listTitle!!.setText("语种点歌")
-        if (library.muse.isAvailable()) {
+        if (library.catalog.isAvailable()) {
             currentCategories.clear()
-            currentCategories.addAll(library.muse.languages())
+            currentCategories.addAll(library.catalog.languages())
             currentCategoryIndex = 0
             updateCategories()
             if (!currentCategories.isEmpty()) {
@@ -8700,9 +8808,8 @@ class MainActivity : AppCompatActivity() {
     private fun loadSingerList(type: String?, query: String = activeSearchQuery) {
         browseMode = "singer_list"
         browseParam = type
-        if (!library.muse.isAvailable()) {
-            catalogRefreshPending = true
-            busy(true, "曲库加载中...")
+        if (!library.catalog.isAvailable()) {
+            awaitCatalog()
             return
         }
         val requestVersion = ++browseRequestVersion
@@ -8714,14 +8821,14 @@ class MainActivity : AppCompatActivity() {
         val (areaFilter, typeFilter) = singerFilter(type)
         io.execute(Runnable {
             val singers: MutableList<Array<String?>> = if (requestedQuery.isEmpty()) {
-                library.muse.singers(areaFilter, typeFilter, offset, pageSize)
+                library.catalog.singers(areaFilter, typeFilter, offset, pageSize)
             } else {
-                library.muse.searchSingers(requestedQuery, areaFilter, typeFilter, offset, pageSize)
+                library.catalog.searchSingers(requestedQuery, areaFilter, typeFilter, offset, pageSize)
             }
             val total = if (requestedQuery.isEmpty()) {
-                library.muse.singerCount(areaFilter, typeFilter)
+                library.catalog.singerCount(areaFilter, typeFilter)
             } else {
-                library.muse.searchSingerCount(requestedQuery, areaFilter, typeFilter)
+                library.catalog.searchSingerCount(requestedQuery, areaFilter, typeFilter)
             }
             main.post(Runnable {
                 if (requestVersion != browseRequestVersion || browseMode != "singer_list" ||
@@ -8777,7 +8884,7 @@ class MainActivity : AppCompatActivity() {
         listTitle!!.setText("我的歌单")
         currentCategories.clear()
         // 获取歌单列表(从数据库 playlists 表)
-        val playlistData: MutableList<Array<String?>> = library.muse.playlists(0, 100)
+        val playlistData: MutableList<Array<String?>> = library.catalog.playlists(0, 100)
         if (playlistData.isEmpty()) {
             currentCategories.add("暂无歌单")
         } else {
@@ -8848,10 +8955,10 @@ class MainActivity : AppCompatActivity() {
         val query = activeSearchQuery.trim().uppercase(Locale.ROOT)
         val requestedPage = browsePage
         val requestVersion = ++browseRequestVersion
-        val pageSize = MuseDatabase.PAGE_SIZE
+        val pageSize = SongCatalog.PAGE_SIZE
         io.execute {
             if (rescan) {
-                scanWithTimeout(RANDOM_SCAN_TIMEOUT_MS) { library.scanLocal() }
+                scanWithTimeout(RANDOM_SCAN_TIMEOUT_MS) { scanLocalSongs() }
             }
             val localSongs = localSongInventory()
             downloads.asSequence().map { it.song }
@@ -8918,16 +9025,15 @@ class MainActivity : AppCompatActivity() {
         browseParam = ""
         browsePage = 0
         visibleSongs.clear()
-        if (!library.muse.isAvailable()) {
-            catalogRefreshPending = true
-            busy(true, "曲库加载中...")
+        if (!library.catalog.isAvailable()) {
+            awaitCatalog()
             return
         }
         // 从数据库查询收藏歌曲
         io.execute(Runnable {
             val result: MutableList<Song> = ArrayList<Song>()
             for (songId in store.favoriteIds) {
-                val song = library.muse.songById(songId)
+                val song = library.catalog.songById(songId)
                     ?: library.allSongs().firstOrNull { stableId(it) == songId }
                 if (song != null) result.add(song)
             }
@@ -8958,7 +9064,8 @@ class MainActivity : AppCompatActivity() {
         browsePagination?.visibility = View.GONE
 
         val entries = listOf(
-            SettingsEntry(R.drawable.ott_ic_data_setting, "数据设置", "数据库、歌曲下载、歌曲文件相关设置") { showSettingsSection(1) },
+            SettingsEntry(R.drawable.ott_ic_wifi_setting, "局域网点歌", lanSettingsSubtitle()) { showSettingsSection(5) },
+            SettingsEntry(R.drawable.ott_ic_data_setting, "数据设置", "歌曲下载、歌曲文件相关设置") { showSettingsSection(1) },
             SettingsEntry(R.drawable.ott_ic_play, "播放设置", "播放器、视频窗口相关设置") { showSettingsSection(2) },
             SettingsEntry(R.drawable.ott_ic_sound, "声音设置") { showSoundSettingsDialog() },
             SettingsEntry(
@@ -8984,7 +9091,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSettingsSection(section: Int, requestInitialFocus: Boolean = true) {
-        val names = arrayOf("网络设置", "数据设置", "播放设置", "声音设置", "界面设置")
+        val names = arrayOf("网络设置", "数据设置", "播放设置", "声音设置", "界面设置", "局域网点歌")
         currentTabIndex = 8
         showSubPageShell("主页 / 设置 / ${names[section]}")
         browseMode = "settings_section"
@@ -9000,21 +9107,13 @@ class MainActivity : AppCompatActivity() {
                 },
             )
             1 -> listOf(
+                // 曲库（muse.db）只部署在电脑端：这里只展示概况，详情与连接在「局域网点歌」里。
                 SettingsEntry(
-                    R.drawable.ott_ic_data_upgrade,
+                    R.drawable.ott_ic_wifi_setting,
                     "曲库",
                     "统计中…",
-                    "安装 / 更新",
-                ) {
-                    // 数据库只能手动安装：这里显式确认后才联网下载，启动流程不再自动触发
-                    confirmOnlineDatabaseInstall()
-                },
-                SettingsEntry(
-                    R.drawable.ott_ic_data_setting,
-                    "从U盘安装曲库",
-                    "读取 U 盘 / 导入目录中的 muse.db",
-                    "安装",
-                ) { installDatabaseFromLocal() },
+                    "局域网点歌",
+                ) { showSettingsSection(5) },
                 SettingsEntry(R.drawable.ott_ic_data_setting, "U盘加歌", "扫描 U 盘上的歌曲并打开本地歌曲列表", "立即加歌") { showLocalPage() },
                 SettingsEntry(R.drawable.ott_ic_setting_storage_space, "预留存储空间", "当前 ${String.format(Locale.ROOT, "%.1f", reserveStorageGb)} GB") { showReserveStorageDialog() },
                 SettingsEntry(R.drawable.ott_ic_data_reset, "自动删歌", "当剩余存储空间低于预留空间时，自动删除最久未使用的歌曲", action = {
@@ -9022,8 +9121,33 @@ class MainActivity : AppCompatActivity() {
                     saveState()
                     if (autoDeleteSongs) enforceStorageReserve(showResult = true)
                 }, checked = autoDeleteSongs),
-                SettingsEntry(R.drawable.ott_ic_data_upgrade, "删除数据库", "删除本地曲库，且不会自动重新下载", "删除") { confirmDeleteDatabase() },
                 SettingsEntry(R.drawable.ott_ic_setting_storage_space, "硬盘读写权限") { toast(storageStatusText()) },
+            )
+            5 -> listOf(
+                SettingsEntry(R.drawable.ott_ic_wifi_setting, "曲库服务", lanServiceSubtitle(), "重新连接") {
+                    reconnectLanFromSettings()
+                },
+                SettingsEntry(R.drawable.ott_ic_data_setting, "搜索电脑上的服务", "自动查找局域网里正在运行的服务", "搜索") {
+                    searchLanServers()
+                },
+                SettingsEntry(
+                    R.drawable.ott_ic_data_setting,
+                    "服务地址",
+                    library.catalog.serverDisplayHost().ifEmpty { "未设置（启动时自动搜索）" },
+                    "修改",
+                ) { showLanAddressDialog() },
+                SettingsEntry(
+                    R.drawable.ott_ic_setting_storage_space,
+                    "共享歌曲 (SMB)",
+                    songSources.smb.summary(),
+                    if (songSources.smb.isConfigured) "设置" else "添加",
+                ) { showSmbConfigDialog() },
+                SettingsEntry(
+                    R.drawable.ott_ic_setting_storage_space,
+                    "U 盘歌曲",
+                    usbSettingsSubtitle(),
+                    "重新扫描",
+                ) { rescanUsbFromSettings() },
             )
             2 -> listOf(
                 SettingsEntry(R.drawable.ott_ic_download_setting, "开机清空下载列表", "开机时删除本地已下载歌曲并清理数据库状态", action = { clearDownloadsOnBoot = !clearDownloadsOnBoot; saveState() }, checked = clearDownloadsOnBoot),
@@ -9049,255 +9173,14 @@ class MainActivity : AppCompatActivity() {
         if (section == 1) refreshLibraryStatsAsync(settingsAdapter)
     }
 
-    /** IO 线程统计曲库歌曲数与本地已下载数, 完成后原位回填"曲库"条副标题。 */
+    /** IO 线程统计本地已下载数, 完成后原位回填"曲库"条副标题（曲库歌曲数来自电脑端握手）。 */
     private fun refreshLibraryStatsAsync(adapter: SettingsListAdapter) {
         io.execute {
-            val count = runCatching { library.muse.songCount() }.getOrDefault(0)
             val downloaded = runCatching { countDownloadedFiles() }.getOrDefault(0)
-            // 本版起数据库只支持手动安装/更新：这里只展示本地状态与库版本，不再显示同步时效
-            val installed = library.muse.isAvailable()
-            val version = DatabaseBootstrapper.getLocalDbVersion()
-            val state = when {
-                !installed -> "未安装（请手动安装）"
-                version.isNullOrBlank() -> "已安装"
-                else -> "已安装 · 版本 $version"
-            }
+            val summary = library.catalog.serverInfo()?.summary() ?: "电脑端曲库未连接"
             main.post {
                 if (activeSettingsAdapter === adapter) {
-                    adapter.updateSubtitle(
-                        "曲库",
-                        "数据库 $count 首  本地已下载 $downloaded 首  ·  $state",
-                    )
-                }
-            }
-        }
-    }
-
-    /**
-     * 手动强制检查曲库更新(绕过 30 天时效)。
-     * 仅在服务器版本更新(或本地库不可用)时才下载, 避免无谓的大文件传输。
-     */
-    private var databaseOperationRunning = false
-
-    private fun beginDatabaseOperation(): Boolean {
-        if (databaseOperationRunning || databaseBootstrapRunning) {
-            toast("曲库正在处理，请稍后再试")
-            return false
-        }
-        databaseOperationRunning = true
-        lastDatabaseProgressText = ""
-        return true
-    }
-
-    private fun finishDatabaseOperation(changed: Boolean = false) {
-        databaseOperationRunning = false
-        showDatabaseLoading(false, "", null)
-        if (changed) {
-            browseRequestVersion++
-            remoteSearchCache.clear()
-            synchronized(browsePageCache) { browsePageCache.clear() }
-            synchronized(browseCountCache) { browseCountCache.clear() }
-        }
-        if (!isFinishing && !isDestroyed) showSettingsSection(1, false)
-    }
-
-    private fun forceDatabaseSync() {
-        if (!beginDatabaseOperation()) return
-        showDatabaseLoading(true, "正在检查曲库更新...", null)
-        io.execute {
-            val remoteVersion = DatabaseBootstrapper.fetchRemoteVersion()
-            if (remoteVersion == null) {
-                main.post {
-                    finishDatabaseOperation()
-                    toast("检查失败：无法连接曲库服务器")
-                }
-                return@execute
-            }
-            val localVersion = DatabaseBootstrapper.getLocalDbVersion()
-            if (library.muse.isAvailable() && remoteVersion == localVersion) {
-                DatabaseBootstrapper.markSynced()
-                main.post {
-                    finishDatabaseOperation()
-                    toast("曲库已是最新版本")
-                }
-                return@execute
-            }
-            library.muse.close()
-            val result = DatabaseBootstrapper.download(::showDatabaseDownloadProgress)
-            val opened = library.muse.open()
-            main.post {
-                finishDatabaseOperation(changed = result.isSuccess)
-                if (result.isSuccess && opened) {
-                    toast("曲库同步完成")
-                } else if (!isFinishing && !isDestroyed) {
-                    val message = result.exceptionOrNull()?.message ?: "下载完成，但无法打开曲库文件"
-                    AlertDialog.Builder(this)
-                        .setTitle("曲库安装失败")
-                        .setMessage(message)
-                        .setPositiveButton("确定", null)
-                        .create().showForTv(DialogInterface.BUTTON_POSITIVE)
-                }
-            }
-        }
-    }
-
-    /** 启动时未安装曲库：给出手动安装入口（App 不会自动下载）。 */
-    private fun showDatabaseInstallPrompt() {
-        AlertDialog.Builder(this)
-            .setTitle("未安装曲库")
-            .setMessage(
-                "曲库数据库需要手动安装，App 不会自动下载。\n" +
-                    "可在线下载安装（约 1GB），或从 U 盘 / 导入目录读取 muse.db。",
-            )
-            .setPositiveButton("在线安装") { _, _ -> confirmOnlineDatabaseInstall() }
-            .setNeutralButton("从U盘安装") { _, _ -> installDatabaseFromLocal() }
-            .setNegativeButton("稍后", null)
-            .create().showForTv()
-    }
-
-    /** 在线安装前的显式确认（约 1GB 下载，不能静默触发）。 */
-    private fun confirmOnlineDatabaseInstall() {
-        AlertDialog.Builder(this)
-            .setTitle("在线安装曲库")
-            .setMessage("将从官方曲库服务器下载并安装。下载约 430 MB，解压约 1 GB，安装期间需要同时保存这两个文件。是否继续？")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("开始") { _, _ -> forceDatabaseSync() }
-            .create().showForTv()
-    }
-
-    /** 扫描 U 盘 / 导入目录中的 muse.db，手动安装到曲库目录。 */
-    private fun installDatabaseFromLocal() {
-        busy(true, "正在查找曲库文件...")
-        io.execute {
-            val candidates = databaseFileCandidates()
-            main.post {
-                busy(false, "")
-                if (candidates.isEmpty()) {
-                    AlertDialog.Builder(this)
-                        .setTitle("未找到曲库文件")
-                        .setMessage(
-                            "请把 muse.db 放到以下任一位置后重试：\n" +
-                                "· ${AppPaths.importDir.absolutePath}\n" +
-                                "· U 盘/KTV/muse.db\n" +
-                                "· U 盘/MaidongKTV/muse.db",
-                        )
-                        .setPositiveButton("确定", null)
-                        .create().showForTv(DialogInterface.BUTTON_POSITIVE)
-                    return@post
-                }
-                val file = candidates.first()
-                AlertDialog.Builder(this)
-                    .setTitle("安装本地曲库")
-                    .setMessage(
-                        "来源：${file.absolutePath}\n" +
-                            "大小：${formatSize(file.length())}\n\n" +
-                            "将覆盖当前曲库数据库，是否继续？",
-                    )
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("安装") { _, _ -> copyAndInstallDatabase(file) }
-                    .create().showForTv()
-            }
-        }
-    }
-
-    /** 本地曲库候选：导入目录、机身根目录、各外置卷的常见位置，只认 muse.db。 */
-    private fun databaseFileCandidates(): List<File> {
-        val dirs = LinkedHashSet<File>()
-        dirs.add(AppPaths.importDir)
-        dirs.add(AppPaths.root)
-        StorageVolumes.roots(this).forEach { root ->
-            dirs.add(File(root, "MaidongKTV/database"))
-            dirs.add(File(root, "MaidongKTV"))
-            dirs.add(File(root, "KTV"))
-            dirs.add(File(root, "songs"))
-        }
-        val target = runCatching { MuseDatabase.defaultDbFile().canonicalPath }.getOrNull()
-        return dirs.flatMap { dir ->
-            dir.listFiles().orEmpty().filter { file ->
-                file.isFile && file.canRead() && file.name.equals("muse.db", ignoreCase = true)
-            }
-        }.filter { file ->
-            runCatching { file.canonicalPath != target }.getOrDefault(true)
-        }.distinctBy { it.absolutePath }
-    }
-
-    /** 复制本地 muse.db → 校验 songs 表 → 备份并替换正式库。 */
-    private fun copyAndInstallDatabase(source: File) {
-        if (!beginDatabaseOperation()) return
-        showDatabaseLoading(true, "正在安装本地曲库...", 0)
-        io.execute {
-            val target = MuseDatabase.defaultDbFile()
-            val tmp = File(target.parentFile, "${target.name}.local-install")
-            val result = runCatching {
-                target.parentFile?.mkdirs()
-                runCatching { tmp.delete() }
-                val total = source.length().coerceAtLeast(1L)
-                var copied = 0L
-                var lastPercent = -1
-                source.inputStream().buffered(256 * 1024).use { input ->
-                    java.io.FileOutputStream(tmp).buffered(256 * 1024).use { out ->
-                        val buffer = ByteArray(256 * 1024)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            out.write(buffer, 0, count)
-                            copied += count
-                            val percent = (copied * 100 / total).toInt().coerceIn(0, 100)
-                            if (percent != lastPercent) {
-                                lastPercent = percent
-                                showDatabaseDownloadProgress(percent, "正在复制曲库 $percent%")
-                            }
-                        }
-                    }
-                }
-                val checkDb = android.database.sqlite.SQLiteDatabase.openDatabase(
-                    tmp.absolutePath,
-                    null,
-                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY or
-                        android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS,
-                )
-                val songs = try {
-                    checkDb.rawQuery("SELECT COUNT(*) FROM songs WHERE deleted_at IS NULL", null).use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getInt(0) else 0
-                    }
-                } finally {
-                    checkDb.close()
-                }
-                check(songs > 0) { "曲库文件无效（songs 表为空）" }
-
-                library.muse.close()
-                val backup = File(target.parentFile, "${target.name}.backup")
-                backup.delete()
-                if (target.exists()) check(target.renameTo(backup)) { "无法备份旧曲库" }
-                if (!tmp.renameTo(target)) {
-                    backup.renameTo(target)
-                    error("无法安装曲库文件")
-                }
-                if (!library.muse.open()) {
-                    library.muse.close()
-                    target.delete()
-                    backup.renameTo(target)
-                    error("无法打开安装后的曲库")
-                }
-                backup.delete()
-                DatabaseBootstrapper.clearLocalVersion()
-                songs
-            }
-            if (result.isFailure) {
-                tmp.delete()
-                library.muse.open()
-            }
-            main.post {
-                finishDatabaseOperation(changed = result.isSuccess)
-                result.onSuccess { songs ->
-                    toast("本地曲库安装完成：$songs 首")
-                }.onFailure { error ->
-                    if (isFinishing || isDestroyed) return@onFailure
-                    AlertDialog.Builder(this)
-                        .setTitle("本地曲库安装失败")
-                        .setMessage(error.message.orEmpty())
-                        .setPositiveButton("确定", null)
-                        .create().showForTv(DialogInterface.BUTTON_POSITIVE)
+                    adapter.updateSubtitle("曲库", "$summary  本地已下载 $downloaded 首")
                 }
             }
         }
@@ -9314,7 +9197,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun downloadedSongDirectory(): File =
-        File(MuseDatabase.VIDEO_ROOT, MuseDatabase.CLOUD_SONG_DIR)
+        File(SongCatalog.VIDEO_ROOT, SongCatalog.CLOUD_SONG_DIR)
 
     private fun countDownloadedFiles(): Int = localSongInventory().size
 
@@ -9334,7 +9217,7 @@ class MainActivity : AppCompatActivity() {
                 // 1) 已下载曲库：只读我们自己的目录 + 曲库 DB，安全。
                 localSongInventory().forEach { (id, song) -> randomCandidates.putIfAbsent(id, song) }
                 // 2) 导入目录 / 外置存储：遍历 /storage/ 各挂载点 有阻塞风险，必须带超时。
-                val scanned = scanWithTimeout(RANDOM_SCAN_TIMEOUT_MS) { library.scanLocal() }
+                val scanned = scanWithTimeout(RANDOM_SCAN_TIMEOUT_MS) { scanLocalSongs() }
                 if (scanned == null) {
                     MiliLog.warn("RANDOM-CACHE 目录扫描超时(${RANDOM_SCAN_TIMEOUT_MS}ms)，仅使用已下载曲库")
                 } else {
@@ -9365,6 +9248,12 @@ class MainActivity : AppCompatActivity() {
      * 不能放进任何线程池：老盒子（极米 H1S，非标准 ROM）上 `/storage/ 各挂载点` 里的失效挂载点
      * 会让 `File.listFiles()` 无限期阻塞，占住池线程会连带拖死后续所有任务。
      */
+    /** 扫描本机 / 导入目录 / U 盘上的歌曲，并把其中「曲库命名」的文件登记为可原地播放的来源。 */
+    private fun scanLocalSongs(): List<Song> = library.scanLocal().also { songs ->
+        songSources.indexUsb(songs)
+        if (songs.isNotEmpty()) main.post { if (!isFinishing && !isDestroyed) refreshLanStatus() }
+    }
+
     private fun <T> scanWithTimeout(timeoutMs: Long, block: () -> T): T? {
         val holder = java.util.concurrent.atomic.AtomicReference<T>()
         val done = java.util.concurrent.CountDownLatch(1)
@@ -9380,8 +9269,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun localSongInventory(): LinkedHashMap<String, Song> {
         val result = LinkedHashMap<String, Song>()
-        library.muse.localPathSongs().forEach { song ->
-            val resolved = File(MuseDatabase.resolveSongFilePath(song))
+        library.catalog.localPathSongs().forEach { song ->
+            val resolved = File(SongCatalog.resolveSongFilePath(song))
             if (SongFileValidator.inspect(
                     resolved,
                     SongFileValidator.requiresTransportStream(resolved),
@@ -9392,7 +9281,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val downloadedFiles = MuseDatabase.songDirectories()
+        val downloadedFiles = SongCatalog.songDirectories()
             .flatMap { it.listFiles().orEmpty().asIterable() }
             .distinctBy { it.name }
         val inspections = downloadedFiles.asSequence()
@@ -9410,7 +9299,7 @@ class MainActivity : AppCompatActivity() {
         }
         val validFiles = inspections.filter { (file, inspection) -> file.exists() && inspection.valid }.keys
         val filesByName = validFiles.associateBy { it.name }
-        val databaseSongs = library.muse.songsByFilenames(filesByName.keys)
+        val databaseSongs = library.catalog.songsByFilenames(filesByName.keys)
         databaseSongs.forEach { song ->
             filesByName[song.filename]?.let { song.path = it.absolutePath }
             result.getOrPut(stableId(song)) { song }
@@ -9479,42 +9368,368 @@ class MainActivity : AppCompatActivity() {
         return deletedCount
     }
 
-    private fun confirmDeleteDatabase() {
-        AlertDialog.Builder(this)
-            .setTitle("删除本地数据库")
-            .setMessage("将删除本地曲库数据库，且不会自动重新下载。删除后需在「曲库」手动安装，是否继续？")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("确认") { _, _ -> deleteLocalDatabase() }
-            .create().showForTv()
+    // ===== 局域网点歌：连接 / 搜索 / 手动地址 =====
+
+    /** 后台线程：已保存的地址 → 局域网搜索。连上返回 true；搜到新地址时交给主线程保存。 */
+    private fun connectCatalogBlocking(): Boolean {
+        val catalog = library.catalog
+        val saved = catalog.serverUrl()
+        if (saved.isNotEmpty() && catalog.connect()) return true
+        val found = runCatching { LanServerDiscovery.search() }.getOrDefault(emptyList())
+        val pick = found.firstOrNull { it.baseUrl == saved } ?: found.firstOrNull()
+        if (pick == null) {
+            if (saved.isEmpty()) catalog.lastError = "没有在局域网里找到点歌服务"
+            return false
+        }
+        catalog.configure(pick.baseUrl)
+        if (!catalog.connect()) return false
+        main.post {
+            store.lanServerUrl = pick.baseUrl
+            store.lanServerName = pick.info.name
+            saveState()
+            invalidateBrowseCaches()
+            if (pick.baseUrl != saved) {
+                toast(if (saved.isEmpty()) "已找到电脑端曲库：${pick.info.name}" else "曲库服务地址已更新为 ${pick.host}")
+            }
+        }
+        if (pick.baseUrl != saved) {
+            MiliLog.notice("LAN-CATALOG server address changed old=$saved new=${pick.baseUrl}")
+        }
+        return true
     }
 
-    private fun deleteLocalDatabase() {
-        if (!beginDatabaseOperation()) return
-        io.execute {
-            val file = MuseDatabase.defaultDbFile()
-            library.muse.close()
-            val deleted = runCatching {
-                val existed = file.exists()
-                if (existed) check(file.delete()) { "无法删除本地曲库，请检查存储权限" }
-                DatabaseBootstrapper.clearLocalVersion()
-                existed
-            }
-            if (deleted.isFailure) library.muse.open()
-            main.post {
-                finishDatabaseOperation(changed = deleted.isSuccess)
-                deleted.onSuccess { existed ->
-                    toast(if (existed) "本地数据库已删除，请手动安装曲库" else "未找到本地数据库")
-                }.onFailure { toast(it.message.orEmpty()) }
-            }
+    /** 没连上电脑端曲库时的引导：怎么启动服务、怎么手动填地址。 */
+    private fun showCatalogServerPrompt() {
+        if (isFinishing || isDestroyed) return
+        val reason = library.catalog.lastError
+        AlertDialog.Builder(this)
+            .setTitle("未连接到电脑端曲库")
+            .setMessage(
+                "曲库由局域网内电脑上的「麦动KTV局域网点歌服务」提供，电视端不再保存曲库。\n\n" +
+                    "1. 在电脑上进入 lan-server 目录，双击 start.bat\n" +
+                    "2. 确认电视与电脑在同一个局域网\n" +
+                    "3. 电脑首次运行时，在防火墙提示里勾选「专用网络」并允许\n" +
+                    (if (reason.isEmpty()) "" else "\n本次未连上的原因：$reason\n") +
+                    "\n已下载的歌曲和 U 盘歌曲不受影响。",
+            )
+            .setPositiveButton("重新搜索") { _, _ -> connectCatalog("prompt") }
+            .setNeutralButton("手动输入地址") { _, _ -> showLanAddressDialog() }
+            .setNegativeButton("稍后", null)
+            .create().showForTv(DialogInterface.BUTTON_POSITIVE)
+    }
+
+    /** 曲库服务没连上时登记一次补刷并触发后台重连。返回 false：这次没法加载。 */
+    private fun awaitCatalog(): Boolean {
+        catalogRefreshPending = true
+        busy(true, "电脑端曲库未连接，正在重试...")
+        if (!catalogConnectRunning) connectCatalog("page", quiet = true)
+        return false
+    }
+
+    /** 曲库变了（换了服务、换了地址）：浏览分页缓存与远程搜索缓存全部作废。 */
+    private fun invalidateBrowseCaches() {
+        browseRequestVersion++
+        remoteSearchCache.clear()
+        synchronized(browsePageCache) { browsePageCache.clear() }
+        synchronized(browseCountCache) { browseCountCache.clear() }
+    }
+
+    private fun lanSettingsSubtitle(): String {
+        val info = library.catalog.serverInfo()
+        return if (library.catalog.isAvailable() && info != null) {
+            "已连接 ${info.name.ifEmpty { library.catalog.serverDisplayHost() }} · ${info.summary()}" +
+                (if (songSources.smb.state == SmbSongSource.State.READY) " · 共享 ${songSources.smb.songCount} 首" else "")
+        } else {
+            "未连接电脑端曲库"
         }
     }
 
-    private fun showDatabaseLoading(show: Boolean, message: String, progressValue: Int?) {
-        if (!show) {
-            databaseLoadingOverlay?.visibility = View.GONE
+    private fun lanServiceSubtitle(): String {
+        val catalog = library.catalog
+        val info = catalog.serverInfo()
+        if (catalog.isAvailable() && info != null) {
+            // 地址不写在这里（设置页下面「服务地址」一行就是），否则 1080p 下会被截断
+            return "已连接：${info.name.ifEmpty { catalog.serverDisplayHost() }} · ${info.summary()}"
+        }
+        val reason = catalog.lastError
+        return if (reason.isEmpty()) "未连接" else "未连接：$reason"
+    }
+
+    /** 连接状态变化后，若正停在设置页，原位刷新相关副标题（不重建列表、不丢焦点）。 */
+    private fun refreshLanStatus() {
+        activeSettingsAdapter?.let { adapter ->
+            adapter.updateSubtitle("局域网点歌", lanSettingsSubtitle())
+            adapter.updateSubtitle("曲库服务", lanServiceSubtitle())
+            adapter.updateSubtitle("共享歌曲 (SMB)", songSources.smb.summary())
+            adapter.updateSubtitle("U 盘歌曲", usbSettingsSubtitle())
+        }
+    }
+
+    /** 设置页「重新连接」：不离开设置页，结果用提示反馈。 */
+    private fun reconnectLanFromSettings() {
+        if (catalogConnectRunning) {
+            toast("正在连接，请稍候")
             return
         }
-        if (databaseLoadingOverlay == null) {
+        toast("正在连接电脑端曲库...")
+        connectCatalog("settings", quiet = true) { ok ->
+            if (isFinishing || isDestroyed) return@connectCatalog
+            showSettingsSection(5, requestInitialFocus = false)
+            if (ok) {
+                toast("已连接：${library.catalog.serverInfo()?.name.orEmpty()}")
+                onCatalogConnected(goHome = false)
+            } else {
+                toast("连接失败：${library.catalog.lastError}")
+            }
+        }
+    }
+
+    /** 设置页「搜索」：广播探测，多台时让用户选。 */
+    private fun searchLanServers() {
+        busy(true, "正在搜索局域网里的点歌服务...")
+        io.execute {
+            val found = runCatching { LanServerDiscovery.search() }.getOrDefault(emptyList())
+            main.post {
+                busy(false, "")
+                if (isFinishing || isDestroyed) return@post
+                when (found.size) {
+                    0 -> toast("没有找到，请确认电脑上的服务已启动")
+                    1 -> useLanServer(found[0].baseUrl, found[0].info.name)
+                    else -> {
+                        val group = dialogSingleChoiceGroup(
+                            found.map { "${it.info.name}  ${it.host}  ${it.info.summary()}" }.toTypedArray(),
+                            0,
+                        ) { index -> useLanServer(found[index].baseUrl, found[index].info.name) }
+                        AlertDialog.Builder(this)
+                            .setTitle("找到 ${found.size} 台点歌服务")
+                            .setView(group)
+                            .setNegativeButton("取消", null)
+                            .create().showForTv()
+                    }
+                }
+            }
+        }
+    }
+
+    /** 换用一台点歌服务：保存地址、清缓存、后台连接；结果用提示反馈并留在设置页。 */
+    private fun useLanServer(baseUrl: String, name: String) {
+        store.lanServerUrl = baseUrl
+        store.lanServerName = name
+        saveState()
+        invalidateBrowseCaches()
+        library.catalog.configure(baseUrl)
+        reconnectLanFromSettings()
+    }
+
+    /** 设置页「修改地址」：手填 IP（和端口），路由器不转发广播时用。 */
+    private fun showLanAddressDialog() {
+        val input = EditText(this).apply {
+            setSingleLine(true)
+            setText(library.catalog.serverDisplayHost())
+            setHint("例如 192.168.31.105:${LanServerClient.DEFAULT_PORT}")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("电脑端服务地址")
+            .setMessage("填电脑的局域网 IP，可带端口（默认 ${LanServerClient.DEFAULT_PORT}），例如 192.168.31.105")
+            .setView(input)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("连接") { _, _ ->
+                val url = LanServerClient.normalizeBaseUrl(input.text.toString())
+                if (url == null) {
+                    toast("地址格式不对，请输入 IP 或 IP:端口")
+                } else {
+                    useLanServer(url, "")
+                }
+            }
+            .create().showForTv(DialogInterface.BUTTON_POSITIVE)
+    }
+
+    // ===== 歌曲文件来源：U 盘 / 局域网共享（SMB） =====
+
+    private fun usbSettingsSubtitle(): String {
+        val count = songSources.usbCount
+        return if (count == 0) {
+            "未发现 U 盘上按曲库命名的歌曲（编号.ts / 编号.mp3）"
+        } else {
+            "U 盘上有 $count 首可直接播放，不占用本机空间"
+        }
+    }
+
+    /** 这首歌在局域网共享上有（扫描索引里有，且本机代理在跑）。 */
+    private fun viaShare(song: Song): Boolean = songSources.smb.urlFor(song.filename) != null
+
+    /** 设置页「U 盘歌曲 → 重新扫描」：清掉旧索引再扫一遍（U 盘刚插上 / 换了盘）。 */
+    private fun rescanUsbFromSettings() {
+        songSources.clearUsb()
+        toast("正在扫描 U 盘…")
+        io.execute {
+            val timedOut = scanWithTimeout(RANDOM_SCAN_TIMEOUT_MS) { scanLocalSongs() } == null
+            main.post {
+                if (isFinishing || isDestroyed) return@post
+                val count = songSources.usbCount
+                toast(
+                    when {
+                        timedOut -> "扫描超时，U 盘可能还没挂载好"
+                        count == 0 -> "U 盘上没有按曲库命名的歌曲"
+                        else -> "U 盘扫描完成：$count 首可直接播放"
+                    },
+                )
+                refreshLanStatus()
+            }
+        }
+    }
+
+    /** 设置页「共享歌曲 (SMB)」：一个表单填服务器、共享、目录、账号；保存后立即连接并扫描。 */
+    private fun showSmbConfigDialog() {
+        val current = songSources.smb.configuration
+        fun field(hint: String, value: String, kind: Int = InputType.TYPE_CLASS_TEXT) = EditText(this).apply {
+            setSingleLine(true)
+            inputType = kind
+            setText(value)
+            this.hint = hint
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setSelection(text.length)
+        }
+        val host = field("IP 或主机名，可带端口", current?.let { if (it.port == SmbClient.DEFAULT_PORT) it.host else "${it.host}:${it.port}" }.orEmpty())
+        val share = field("例如 music", current?.share.orEmpty())
+        val path = field("留空 = 整个共享", current?.path.orEmpty())
+        val user = field("留空为来宾访问", current?.user.orEmpty())
+        val password = field("没有就留空", current?.password.orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        val domain = field("通常留空", current?.domain.orEmpty())
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            addView(
+                label("电视直连 NAS 或电脑上的共享。歌曲按曲库命名（编号.ts / 编号.mp3，可放任意子目录）时，点歌直接从共享拉取，不必再让电脑下载。", 14, Color.LTGRAY),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+            // 标签在左、输入框在右：1080p 下六项一屏放得下，不用滚动就能看到「密码」
+            for ((title, input) in listOf("服务器" to host, "共享名" to share, "歌曲目录" to path, "用户名" to user, "密码" to password, "域 / 工作组" to domain)) {
+                val row = LinearLayout(this@MainActivity)
+                row.orientation = LinearLayout.HORIZONTAL
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.addView(label(title, 14, Color.LTGRAY), LinearLayout.LayoutParams(dp(108), ViewGroup.LayoutParams.WRAP_CONTENT))
+                row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+        }
+        val scroll = ScrollView(this).apply {
+            isFocusable = false
+            addView(content)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("局域网共享（SMB）")
+            .setView(scroll)
+            .setNegativeButton("取消", null)
+            .setNeutralButton("断开") { _, _ -> disableSmb() }
+            .setPositiveButton("保存并扫描") { _, _ ->
+                saveSmbConfig(
+                    address = host.text.toString(),
+                    shareText = share.text.toString(),
+                    pathText = path.text.toString(),
+                    user = user.text.toString(),
+                    password = password.text.toString(),
+                    domain = domain.text.toString(),
+                )
+            }
+            .create()
+        dialog.showForTv {
+            fitDialogToScreen(dialog = dialog, scroll = scroll, content = content, preferredWidthDp = 520)
+        }
+    }
+
+    private fun saveSmbConfig(
+        address: String,
+        shareText: String,
+        pathText: String,
+        user: String,
+        password: String,
+        domain: String,
+    ) {
+        // 地址栏里直接贴 smb://主机/共享/目录 也能认
+        val parsed = SmbSongSource.parseAddress(address)
+            ?: run {
+                toast("服务器地址格式不对：请填 IP 或主机名，可带端口")
+                return
+            }
+        val share = parsed.share.ifEmpty { shareText.trim().trim('/') }
+        if (share.isEmpty()) {
+            toast("请填写共享名")
+            return
+        }
+        val config = SmbSongSource.Config(
+            parsed.host,
+            parsed.port,
+            share,
+            user.trim(),
+            password,
+            domain.trim(),
+            parsed.path.ifEmpty { pathText.trim().trim('/') },
+        )
+        store.smbHost = config.host
+        store.smbPort = config.port
+        store.smbShare = config.share
+        store.smbPath = config.path
+        store.smbUser = config.user
+        store.smbPassword = config.password
+        store.smbDomain = config.domain
+        saveState()
+        applySmbConfig()
+        smbAnnounceResult = true
+        songSources.smb.connectAndScan() // 正在扫描时会自动排到它后面
+        showSettingsSection(5, requestInitialFocus = false)
+        toast("正在连接 ${config.display()} 并扫描…")
+    }
+
+    /** 把设置里的共享参数交给 [songSources]（没填主机或共享名 = 停用）。 */
+    private fun applySmbConfig() {
+        songSources.smb.configure(
+            if (store.smbHost.isBlank() || store.smbShare.isBlank()) null
+            else SmbSongSource.Config(
+                store.smbHost,
+                store.smbPort,
+                store.smbShare,
+                store.smbUser,
+                store.smbPassword,
+                store.smbDomain,
+                store.smbPath,
+            ),
+        )
+    }
+
+    private fun disableSmb() {
+        store.smbHost = ""
+        store.smbShare = ""
+        store.smbUser = ""
+        store.smbPassword = ""
+        saveState()
+        applySmbConfig()
+        showSettingsSection(5, requestInitialFocus = false)
+        toast("已断开共享歌曲：点歌改由电脑端提供")
+    }
+
+    /** 共享状态变化（扫描进度 / 成功 / 失败）：设置页原位刷新副标题；用户刚操作过时把结果提示出来。 */
+    private fun onSmbStateChanged() {
+        if (isFinishing || isDestroyed) return
+        val smb = songSources.smb
+        if (smbAnnounceResult && smb.state != SmbSongSource.State.CONNECTING && smb.state != SmbSongSource.State.SCANNING) {
+            smbAnnounceResult = false
+            when (smb.state) {
+                SmbSongSource.State.READY -> toast("共享扫描完成：${smb.songCount} 首歌曲可直接点唱")
+                SmbSongSource.State.FAILED -> toast("共享连接失败：${smb.lastError}")
+                else -> Unit
+            }
+        }
+        refreshLanStatus()
+    }
+
+    private fun showBootLoading(show: Boolean, message: String, progressValue: Int?) {
+        if (!show) {
+            bootLoadingOverlay?.visibility = View.GONE
+            return
+        }
+        if (bootLoadingOverlay == null) {
             val root = findViewById<FrameLayout>(R.id.layout_root)
             val overlay = FrameLayout(this).apply {
                 setBackgroundColor(Color.rgb(24, 17, 45))
@@ -9543,19 +9758,19 @@ class MainActivity : AppCompatActivity() {
                     },
                     LinearLayout.LayoutParams(dp(54), dp(54)).apply { topMargin = dp(22) },
                 )
-                databaseLoadingText = TextView(this@MainActivity).apply {
+                bootLoadingText = TextView(this@MainActivity).apply {
                     textSize = 20f
                     gravity = Gravity.CENTER
                     setTextColor(Color.WHITE)
                     setPadding(dp(20), dp(18), dp(20), dp(12))
                 }
-                addView(databaseLoadingText, LinearLayout.LayoutParams(dp(620), -2))
-                databaseLoadingProgress = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                addView(bootLoadingText, LinearLayout.LayoutParams(dp(620), -2))
+                bootLoadingProgress = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
                     max = 100
                     progressDrawable = ContextCompat.getDrawable(context, R.drawable.bg_download_progress)
                 }
-                addView(databaseLoadingProgress, LinearLayout.LayoutParams(dp(620), dp(10)))
-                databaseRetryButton = TextView(this@MainActivity).apply {
+                addView(bootLoadingProgress, LinearLayout.LayoutParams(dp(620), dp(10)))
+                bootRetryButton = TextView(this@MainActivity).apply {
                     text = "重试"
                     textSize = 19f
                     gravity = Gravity.CENTER
@@ -9568,35 +9783,35 @@ class MainActivity : AppCompatActivity() {
                         setColor(Color.rgb(255, 204, 92))
                     }
                 }
-                addView(databaseRetryButton, LinearLayout.LayoutParams(dp(180), dp(54)).apply {
+                addView(bootRetryButton, LinearLayout.LayoutParams(dp(180), dp(54)).apply {
                     gravity = Gravity.CENTER_HORIZONTAL
                     topMargin = dp(24)
                 })
             }
             overlay.addView(center, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
-            databaseLoadingOverlay = overlay
+            bootLoadingOverlay = overlay
         }
         // ⚠️ 这里是**每次进度刷新都会走**的路径（曲库下载 430MB）。必须做到「只在真正变化时
         // 才改 View、且不做重排」：早先的实现每次都 setText + 改 progress + setOnClickListener(null)
         // + bringToFront()（整棵视图树 requestLayout），把主线程压死 → 界面卡死、下载也变慢。
-        val overlay = databaseLoadingOverlay ?: return
+        val overlay = bootLoadingOverlay ?: return
         if (overlay.visibility != View.VISIBLE) {
             overlay.visibility = View.VISIBLE
             overlay.bringToFront()
         }
-        val textView = databaseLoadingText
+        val textView = bootLoadingText
         if (textView != null && textView.text?.toString() != message) {
             textView.text = message
         }
-        val bar = databaseLoadingProgress
+        val bar = bootLoadingProgress
         if (bar != null) {
             val wanted = if (progressValue == null) View.INVISIBLE else View.VISIBLE
             if (bar.visibility != wanted) bar.visibility = wanted
             val percent = progressValue ?: 0
             if (bar.progress != percent) bar.progress = percent
         }
-        val retry = databaseRetryButton
+        val retry = bootRetryButton
         if (retry != null && retry.visibility == View.VISIBLE) {
             retry.visibility = View.GONE
             retry.isEnabled = true
@@ -10033,9 +10248,8 @@ class MainActivity : AppCompatActivity() {
      * 加载浏览分页数据
      */
     private fun loadBrowsePage() {
-        if (!library.muse.isAvailable()) {
-            catalogRefreshPending = true
-            busy(true, "曲库加载中...")
+        if (!library.catalog.isAvailable()) {
+            awaitCatalog()
             return
         }
         catalogRefreshPending = false
@@ -10049,7 +10263,7 @@ class MainActivity : AppCompatActivity() {
         val pageSize = when (requestedMode) {
             "rank" -> 6
             "singer_list" -> 8
-            else -> MuseDatabase.PAGE_SIZE
+            else -> SongCatalog.PAGE_SIZE
         }
         val key = BrowseCacheKey(
             requestedMode,
@@ -10094,52 +10308,52 @@ class MainActivity : AppCompatActivity() {
             val countKey = browseCountKey(key)
             var total = synchronized(browseCountCache) { browseCountCache[countKey] } ?: -1
             val offset = key.page * key.pageSize
-            if (library.muse.isAvailable()) {
+            if (library.catalog.isAvailable()) {
                 when (key.mode) {
                     "hot" -> {
-                        songs = library.muse.hotSongs(offset, key.pageSize)
-                        if (total < 0) total = library.muse.songCount()
+                        songs = library.catalog.hotSongs(offset, key.pageSize)
+                        if (total < 0) total = library.catalog.songCount()
                     }
 
                     "guess" -> {
-                        songs = library.muse.hotSongs(offset, key.pageSize)
-                        if (total < 0) total = library.muse.songCount()
+                        songs = library.catalog.hotSongs(offset, key.pageSize)
+                        if (total < 0) total = library.catalog.songCount()
                     }
 
                     "rank" -> {
-                        songs = library.muse.rankSongs(key.param, offset, key.pageSize)
-                        if (total < 0) total = library.muse.rankSongCount(key.param)
+                        songs = library.catalog.rankSongs(key.param, offset, key.pageSize)
+                        if (total < 0) total = library.catalog.rankSongCount(key.param)
                     }
 
                     "language" -> {
-                        songs = library.muse.songsByLanguage(key.param, offset, key.pageSize)
-                        if (total < 0) total = library.muse.countByLanguage(key.param)
+                        songs = library.catalog.songsByLanguage(key.param, offset, key.pageSize)
+                        if (total < 0) total = library.catalog.countByLanguage(key.param)
                     }
 
                     "wordcount" -> {
                         val wc = parseIntSafe(key.param, 0)
-                        songs = library.muse.songsByWordCount(wc, offset, key.pageSize)
-                        if (total < 0) total = library.muse.countByWordCount(wc)
+                        songs = library.catalog.songsByWordCount(wc, offset, key.pageSize)
+                        if (total < 0) total = library.catalog.countByWordCount(wc)
                     }
 
                     "singer" -> {
-                        songs = library.muse.songsBySingerName(key.param, offset, key.pageSize)
-                        if (total < 0) total = library.muse.countSongsBySingerName(key.param)
+                        songs = library.catalog.songsBySingerName(key.param, offset, key.pageSize)
+                        if (total < 0) total = library.catalog.countSongsBySingerName(key.param)
                     }
 
                     "singer_id" -> {
-                        songs = library.muse.songsBySinger(key.param, offset, key.pageSize)
-                        if (total < 0) total = library.muse.countSongsBySinger(key.param)
+                        songs = library.catalog.songsBySinger(key.param, offset, key.pageSize)
+                        if (total < 0) total = library.catalog.countSongsBySinger(key.param)
                     }
 
                     "singer_id_search" -> {
-                        songs = library.muse.searchSongsBySinger(key.param, key.searchQuery, offset, key.pageSize)
-                        if (total < 0) total = library.muse.countSearchSongsBySinger(key.param, key.searchQuery)
+                        songs = library.catalog.searchSongsBySinger(key.param, key.searchQuery, offset, key.pageSize)
+                        if (total < 0) total = library.catalog.countSearchSongsBySinger(key.param, key.searchQuery)
                     }
 
                     "search" -> {
-                        songs = library.muse.searchSongs(key.param, offset, key.pageSize, key.language)
-                        if (total < 0) total = library.muse.searchSongCount(key.param, key.language)
+                        songs = library.catalog.searchSongs(key.param, offset, key.pageSize, key.language)
+                        if (total < 0) total = library.catalog.searchSongCount(key.param, key.language)
                     }
 
                     "favorite" -> {
@@ -10150,7 +10364,7 @@ class MainActivity : AppCompatActivity() {
 
                     "playlist" -> {
                         // 歌单查询(通过歌单名称查找 ID)
-                        val plist: MutableList<Array<String?>> = library.muse.playlists(0, 100)
+                        val plist: MutableList<Array<String?>> = library.catalog.playlists(0, 100)
                         var playlistId = ""
                         for (p in plist) {
                             if (key.param == p[1]) {
@@ -10159,8 +10373,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         if (!playlistId.isEmpty()) {
-                            songs = library.muse.songsInPlaylist(playlistId, offset, key.pageSize)
-                            if (total < 0) total = library.muse.playlistSongCount(playlistId)
+                            songs = library.catalog.songsInPlaylist(playlistId, offset, key.pageSize)
+                            if (total < 0) total = library.catalog.playlistSongCount(playlistId)
                         } else {
                             songs = ArrayList<Song>()
                             total = 0
@@ -10168,13 +10382,13 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     "playlist_id" -> {
-                        songs = library.muse.songsInPlaylist(key.param, offset, key.pageSize)
-                        if (total < 0) total = library.muse.playlistSongCount(key.param)
+                        songs = library.catalog.songsInPlaylist(key.param, offset, key.pageSize)
+                        if (total < 0) total = library.catalog.playlistSongCount(key.param)
                     }
 
                     "playlist_id_search" -> {
-                        songs = library.muse.searchSongsInPlaylist(key.param, key.searchQuery, offset, key.pageSize)
-                        if (total < 0) total = library.muse.countSearchSongsInPlaylist(key.param, key.searchQuery)
+                        songs = library.catalog.searchSongsInPlaylist(key.param, key.searchQuery, offset, key.pageSize)
+                        if (total < 0) total = library.catalog.countSearchSongsInPlaylist(key.param, key.searchQuery)
                     }
                 }
             }
@@ -10279,7 +10493,7 @@ class MainActivity : AppCompatActivity() {
             { song -> songRowState(song) },
             SongListCallbacks(
                 onPrimary = { song -> handleSongPrimary(song) },
-                onDownload = { song -> downloadSong(song) },
+                onDownload = { song -> fetchSong(song) },
                 onMore = { song -> showSongActions(song) },
                 onTop = { song -> moveQueuedSongToNext(song) },
                 onDelete = { song ->
@@ -10381,11 +10595,12 @@ class MainActivity : AppCompatActivity() {
         val task = downloads.lastOrNull { stableId(it.song) == stableId(song) }
         if (isDownloading(song)) {
             SongOkDownloadManager.cancelDownload(song)
+            lanFetcher.cancel(song)
             task?.state = "已暂停"
             stateIo.execute { stateDatabase.updateDownload(song, "paused", task?.progress ?: 0) }
             renderSongList()
         } else {
-            downloadSong(song)
+            fetchSong(song)
         }
     }
 
@@ -10395,7 +10610,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
         SongOkDownloadManager.cancelDownload(song)
+        lanFetcher.cancel(song)
+        // 只删本机歌曲目录里的文件：song.path 可能指着 U 盘上的歌（原地播放），不能动
         val files = listOfNotNull(song.path?.let(::File), SongOkDownloadManager.getLocalFile(song))
+            .filter(::isManagedSongFile)
             .distinctBy { it.absolutePath }
         io.execute {
             val failed = files.filter { file ->
@@ -10547,6 +10765,62 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * 歌曲文件的统一入口（点歌 / 播放 / 重试都走这里）。
+     *
+     * 歌曲文件的查找顺序：本机已下载 → U 盘（原地播放，见 [adoptUsbSongFile]）→ 局域网共享（SMB，见 [viaShare]）
+     * → 电脑端准备。电脑端那条路：没有就由它去下载、解密、校验，就绪后 [lanListener] 回调 [downloadSong]
+     * 把文件从电脑拉到本地，之后的「下载完成 → 本地播放」流程与以前完全一致。
+     * 不归电脑端管的歌（网络曲库等）仍走原来的在线取址下载。
+     */
+    private fun fetchSong(song: Song) {
+        if (viaShare(song)) {
+            // 共享上有的歌：直接从共享拉到本机（经本机回环代理），不必经过电脑
+            downloadSong(song)
+            return
+        }
+        if (!lanFetcher.handles(song)) {
+            downloadSong(song)
+            return
+        }
+        if (!lanFetcher.fetch(song)) return
+        val task = downloads.firstOrNull { stableId(it.song) == stableId(song) }
+            ?: DownloadTask(song).also { downloads.add(it) }
+        task.state = "电脑下载中"
+        task.progress = 0
+        refreshSongAdapter()
+        if (currentTabIndex == 6) loadDownloadedList()
+    }
+
+    /** 电脑端准备失败：与下载失败同样收尾（移出待入队、刷新行状态、停掉进度条）。 */
+    private fun onSongFetchFailed(song: Song, error: String) {
+        val wasPendingQueue = pendingQueueSongIds.remove(stableId(song))
+        if (currentSong != null && currentSong!!.equals(song)) {
+            playbackPreparing = false
+            hideDownloadProgress()
+        }
+        for (task in downloads) {
+            if (task.song === song || task.song.id != null && task.song.id == song.id) {
+                task.state = "失败:$error"
+                break
+            }
+        }
+        refreshSongAdapter()
+        if (currentTabIndex == 6) loadDownloadedList()
+        toast(
+            if (wasPendingQueue) "电脑端准备失败，未加入已点：${song.title}（$error）"
+            else "${song.title}：$error",
+        )
+    }
+
+    /** 播放中的歌正在由电脑下载：大进度条显示「电脑下载中 xx%」。 */
+    private fun showLanPrepareProgress(song: Song, percent: Int) {
+        if (downloadProgressContainer != null) downloadProgressContainer!!.visibility = View.VISIBLE
+        if (textDownloadStatus != null) textDownloadStatus!!.text = "电脑下载中: ${song.title} $percent%"
+        if (textDownloadSpeed != null) textDownloadSpeed!!.setText(percent.toString() + "%")
+        if (downloadProgressBar != null) downloadProgressBar!!.setProgress(percent)
+    }
+
+    /**
      * 添加歌曲到已点列表
      */
     private fun addToQueue(song: Song) {
@@ -10558,10 +10832,17 @@ class MainActivity : AppCompatActivity() {
             val id = stableId(song)
             val newlyPending = pendingQueueSongIds.add(id)
             toast(
-                if (newlyPending) "正在下载，完成后自动加入已点：${song.title}"
-                else "歌曲正在下载，尚未进入已点：${song.title}",
+                if (newlyPending) {
+                    when {
+                        viaShare(song) -> "正在从共享下载，完成后自动加入已点：${song.title}"
+                        lanFetcher.handles(song) -> "已通知电脑准备，完成后自动加入已点：${song.title}"
+                        else -> "正在下载，完成后自动加入已点：${song.title}"
+                    }
+                } else {
+                    "歌曲正在准备，尚未进入已点：${song.title}"
+                },
             )
-            if (!isDownloading(song)) downloadSong(song)
+            if (!isDownloading(song)) fetchSong(song)
             return
         }
         addReadySongToQueue(song)

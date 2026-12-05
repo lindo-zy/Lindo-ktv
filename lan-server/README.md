@@ -6,6 +6,9 @@
 - **点歌**时如果电脑上还没有这首歌，由电脑去歌曲源取址、下载、解密、校验，存进歌曲仓库；
 - 电视端把电脑上就绪的歌曲拉到本地后，用原有的本地播放链路播放。
 
+歌曲文件也可以不放在电脑上：电视会先看**U 盘**、再看**局域网共享（NAS / SMB，电视直连）**上有没有这首歌，
+两处都没有才来找电脑。共享在电视端「设置 → 局域网点歌 → 共享歌曲 (SMB)」里填地址和账号。
+
 整体设计与取舍见仓库根目录的 [`docs/lan-mode.md`](../docs/lan-mode.md)。
 
 只依赖 Python 3.8+ 标准库。AES 解密在 Windows 上用系统自带的 CNG，所以 **Windows 下不需要 pip install 任何东西**；
@@ -21,14 +24,15 @@
 ```
 麦动 KTV 局域网点歌服务已启动
   电视端地址：http://192.168.31.105:8787
-  电视端操作：设置 → 局域网点歌 → 开启 → 搜索电脑上的服务
+  电视端操作：设置 → 局域网点歌 → 搜索电脑上的服务（搜不到就选「服务地址」手动填）
   曲库：可用，710978 首歌曲  (D:\github\Lindo-ktv\muse.db)
   歌曲仓库：D:\github\Lindo-ktv\lan-server\data\songs
 ```
 
 4. 首次运行 Windows 会弹「防火墙」提示：**勾选「专用网络」并点「允许访问」**，否则电视连不上。
    如果网络被识别为「公用网络」，要么把它改成「专用网络」，要么手动放行端口（见下文）。
-5. 电视端：设置 → 局域网点歌 → 打开开关 → 「搜索电脑上的服务」→ 选中你的电脑 → 「测试连接」。
+5. 电视端：设置 → 局域网点歌 → 「搜索电脑上的服务」→ 选中你的电脑。
+   同一页的「曲库服务」一行会显示已连接的服务名和曲库规模。
 
 浏览器打开 `http://<电脑IP>:8787/` 可以看到状态页（曲库概况、已缓存歌曲、正在下载的任务）。
 
@@ -62,10 +66,11 @@ python lan_server.py [--db muse.db] [--songs DIR] [--port 8787] [--no-strict-url
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/ping` | 握手：`{ok, name, version, port, catalog:{available, songs, singers, error}, songs_cached, downloading:[…]}` |
-| POST | `/api/catalog/query` | 请求体 `{"sql": "SELECT …", "args": [...]}`，返回 `{ok, columns, rows}`。只读：只放行 `SELECT` / `WITH` 单条语句，最多 64 个参数、5000 行、30 秒 |
+| GET | `/api/ping` | 握手：`{ok, name, version, port, addresses:[…], catalog:{available, path, songs, singers, error}, songs_cached, downloading:[…]}` |
+| POST | `/api/catalog/query` | 请求体 `{"sql": "SELECT …", "args": [...]}`，返回 `{ok, columns, rows}`。只读：只放行 `SELECT` / `WITH` 单条语句，最多 1000 个参数、5000 行、30 秒 |
 | GET | `/api/songs/{文件名}` | 歌曲状态：`missing`（电脑上没有）/ `downloading`（带 `progress`、`received`、`total`）/ `ready`（带 `url`、`size`）/ `failed`（带 `error`） |
 | POST | `/api/songs/{文件名}/prepare` | 没有就排队下载，立即返回当前状态（就绪 200，否则 202） |
+| POST | `/api/songs/{文件名}/cancel` | 取消这首歌正在进行的下载，返回当前状态（带 `cancelled`） |
 | GET | `/files/{文件名}` | 歌曲文件本体，支持单段 `Range`（`206` / 不满足 `416`），供电视端多线程下载 |
 | UDP | 同端口 | 收到内容含 `ktv-lan-discover` 的数据报后，向来源地址单播应答 `/api/ping` 的内容并附带 `"type":"ktv-lan-server"` |
 
@@ -92,13 +97,17 @@ python lan_server.py [--db muse.db] [--songs DIR] [--port 8787] [--no-strict-url
 - 路由器不转发广播时，在电视端选「手动输入地址」，填启动窗口里的「电视端地址」。
 - 启动窗口列出多个地址时（装了虚拟网卡 / 代理软件），用排在第一个的那个。
 
-**搜索到了但「测试连接」失败**：多半是防火墙；`ping` 通不代表端口通，可在电视浏览器或手机浏览器打开 `http://电脑IP:8787/api/ping` 验证。
+**搜索到了但「曲库服务」一行仍显示未连接**：多半是防火墙；`ping` 通不代表端口通，可在手机浏览器打开 `http://电脑IP:8787/api/ping` 验证。
 
-**点歌后一直「等待电脑下载」**：打开 `http://电脑IP:8787/` 看「正在下载」与失败原因。常见：
+**点歌后一直「电脑下载中」**：打开 `http://电脑IP:8787/` 看「正在下载」与失败原因。常见：
 - 电脑开了全局代理（TUN 模式）：歌曲源按出口 IP 识别设备，出口 IP 变了会被拒绝。把歌曲源设为直连，或暂时关掉代理。
 - 歌曲源试用窗口到期：与 App 直接下载时的表现一致。
 
-**曲库不可用**：用 `--db` 指定 `muse.db`；文件损坏时从 App 同步一份新的。Windows 上要替换正在使用的 `muse.db`，先停止服务。
+**曲库不可用**：用 `--db` 指定 `muse.db`；文件损坏时换一份好的。Windows 上要替换正在使用的 `muse.db`，先停止服务。
+
+**电视端「共享歌曲 (SMB)」连接失败**：副标题会写明原因（用户名或密码不对、服务器上没有这个共享、连不上等）。
+只支持 SMB 2.0.2 / 2.1 / 3.0 / 3.0.2，不支持 SMB1 与 3.1.1；服务器要求加密传输时也连不上。
+共享里的歌曲要按曲库命名（`编号.ts` / `编号.mp3`）才会被认出来。
 
 **换端口**：`config.json` 的 `port` 或 `--port`；电视端重新搜索或改手动地址。
 

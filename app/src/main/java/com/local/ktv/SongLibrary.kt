@@ -17,7 +17,8 @@ class SongLibrary {
     /** 上次扫描时各外置卷的识别结果（诊断用，展示在「存储信息」里）。 */
     val volumeReport: List<String> get() = localScan.volumeReport
 
-    @JvmField val muse = MuseDatabase()
+    /** 曲库查询：只走局域网里电脑端的点歌服务（见 [SongCatalog]）。 */
+    @JvmField val catalog = SongCatalog()
 
     fun ensureDirs() {
         rootDir.mkdirs()

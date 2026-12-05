@@ -236,6 +236,18 @@ class RealCatalogTest(unittest.TestCase):
         _, rows = self.catalog.query(SONG_SELECT + "WHERE s.deleted_at IS NULL AND s.filename IN (?,?) LIMIT 5", ["4100007.ts", "4100026.ts"])
         self.assertEqual(sorted(row[5] for row in rows), ["4100007.ts", "4100026.ts"])
 
+    def test_filename_lookup_in_batches_of_400(self) -> None:
+        """电视端 songsByFilenames 每批带 400 个文件名（U 盘 / SMB 上的文件对回曲库条目）。"""
+        _, sample = self.catalog.query("SELECT filename FROM songs WHERE deleted_at IS NULL LIMIT 400", [])
+        names = [row[0] for row in sample]
+        self.assertEqual(len(names), 400)
+        started = time.monotonic()
+        _, rows = self.catalog.query(
+            SONG_SELECT + "WHERE s.deleted_at IS NULL AND s.filename IN (%s)" % ",".join("?" * len(names)), names)
+        self.assertEqual(len(rows), 400, "400 个文件名应全部对上")
+        self.assertTrue(all(row[1] for row in rows))
+        print("400-filename lookup: %d rows in %.0f ms" % (len(rows), (time.monotonic() - started) * 1000))
+
 
 if __name__ == "__main__":
     unittest.main()

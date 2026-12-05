@@ -168,6 +168,10 @@ class FakeCdn(_SilentHandler):
     """模拟 CDN：server.files 是 {路径: bytes}。"""
 
     def do_GET(self) -> None:
+        # server.gate（可选）：设置后所有响应都等它放行，用来制造「正在下载」的状态。
+        gate = getattr(self.server, "gate", None)
+        if gate is not None:
+            gate.wait(10)
         path = urllib.parse.urlsplit(self.path).path
         content = self.server.files.get(path)  # type: ignore[attr-defined]
         if content is None:

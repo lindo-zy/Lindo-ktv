@@ -287,6 +287,9 @@ class LanRequestHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/songs/") and path.endswith("/prepare"):
             name = path[len("/api/songs/"):-len("/prepare")]
             return self._prepare(name)
+        if path.startswith("/api/songs/") and path.endswith("/cancel"):
+            name = path[len("/api/songs/"):-len("/cancel")]
+            return self._cancel(name)
         if method in ("GET", "HEAD") and path.startswith("/files/"):
             return self._send_file(method, path[len("/files/"):])
         return self._error(404, "NOT_FOUND", "接口不存在")
@@ -308,6 +311,17 @@ class LanRequestHandler(BaseHTTPRequestHandler):
             return self._error(400, "BAD_FILE_NAME", "文件名不合法")
         result = self.app.store.prepare(name)
         self._send_json(result, 200 if result.get("status") == "ready" else 202)
+
+    def _cancel(self, name: str) -> None:
+        """电视端不再需要这首歌（用户删掉了待下载项）时调用；正在传输的那个分段结束后停止。"""
+        if self.command != "POST":
+            return self._error(405, "METHOD_NOT_ALLOWED", "请使用 POST")
+        if not valid_name(name):
+            return self._error(400, "BAD_FILE_NAME", "文件名不合法")
+        cancelled = self.app.store.cancel(name)
+        result = self.app.store.status(name)
+        result["cancelled"] = cancelled
+        self._send_json(result)
 
     # ── 文件服务 ──────────────────────────────────────────────────────────
 

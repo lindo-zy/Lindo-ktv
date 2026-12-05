@@ -7,6 +7,7 @@ import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -95,6 +96,9 @@ object TvFocusStyler {
 
     fun installTree(view: View) {
         disablePlatformHighlight(view)
+        // 输入框保持系统的默认焦点行为，不参与填充：[install] 会统一设 focusableInTouchMode=false（遥控器导航模型），
+        // 对按钮是对的，但放在输入框上，触屏 / 鼠标点第二个输入框时焦点不会过去，后面的字全输进第一个框里。
+        if (view is EditText) return
         // Structural dialog containers own navigation, but are not action targets.
         // Styling them paints the entire option sheet instead of the active option.
         if (view !is ViewGroup) install(view)

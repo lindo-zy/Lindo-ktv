@@ -46,8 +46,6 @@ object AppPaths {
     val moviesDir: File get() = File(root, "movies")
     val appsDir: File get() = File(root, "apps")
     val backupDir: File get() = File(root, "backup")
-    val databaseDir: File get() = File(root, "database")
-    val databaseFile: File get() = File(databaseDir, "muse.db")
     val videoDir: File get() = File(root, "video")
     val cloudSongsDir: File get() = File(videoDir, "cloud-song")
 
@@ -118,7 +116,7 @@ object AppPaths {
     fun ensureDirectories(): Boolean {
         var allOk = true
         listOf(root, songsDir, importDir, recordsDir, moviesDir, appsDir, backupDir,
-            databaseDir, videoDir, cloudSongsDir).forEach { dir ->
+            videoDir, cloudSongsDir).forEach { dir ->
             val ok = runCatching { dir.exists() || dir.mkdirs() }.getOrDefault(false)
             if (!ok) {
                 allOk = false
@@ -171,7 +169,7 @@ object AppPaths {
 
     /** 一次性诊断串：空间、真实可写性、挂载点。失败时上报远程日志并显示在界面上。 */
     fun diagnose(): String {
-        val dir = databaseDir
+        val dir = videoDir
         val free = runCatching { dir.usableSpace }.getOrDefault(0L)
         val total = runCatching { dir.totalSpace }.getOrDefault(0L)
         val envState = runCatching { Environment.getExternalStorageState() }.getOrNull()

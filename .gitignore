@@ -21,4 +21,8 @@ gradle.properties
 
 # Temp files
 .tmp_muse.db
-tools/__pycache__/
+# 曲库数据库只放在电脑端（由 lan-server 读取，约 1GB），不入库
+/muse.db
+/lan-server/muse.db
+# tools 目录（本地脚本/工具）不入库、不上远程仓库
+tools/

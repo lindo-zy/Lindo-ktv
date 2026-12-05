@@ -149,6 +149,30 @@ class HttpApiTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/songs/no-such-file.ts")[0], 200)
         self.assertEqual(self.request("POST", "/api/songs/bad%2Fname.ts/prepare")[0], 400)
 
+    def test_cancel_stops_a_running_download(self) -> None:
+        import threading
+        gate = threading.Event()
+        self.cdn.gate = gate
+        status, _, body = self.request("POST", "/api/songs/7001.ts/prepare")
+        self.assertIn(status, (200, 202))
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not self.store.active():
+            time.sleep(0.02)
+        self.assertTrue(self.store.active(), "下载应已被工作线程接手")
+        self.assertEqual(self.request("GET", "/api/songs/7001.ts/cancel")[0], 405)
+        status, _, body = self.request("POST", "/api/songs/7001.ts/cancel")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["cancelled"])
+        gate.set()  # 放行被卡住的传输，让工作线程处理取消
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and self.store.status("7001.ts")["status"] != STATUS_MISSING:
+            time.sleep(0.05)
+        self.assertEqual(self.store.status("7001.ts")["status"], STATUS_MISSING)
+        self.assertFalse(os.path.exists(self.store.path_for("7001.ts")))
+        status, _, body = self.request("POST", "/api/songs/7001.ts/cancel")
+        self.assertFalse(json.loads(body)["cancelled"], "没有在下载的任务无需取消")
+        self.assertEqual(self.request("POST", "/api/songs/bad%2Fname.ts/cancel")[0], 400)
+
     # ── 文件服务 ──────────────────────────────────────────────────────────
 
     def test_full_file_and_head(self) -> None:

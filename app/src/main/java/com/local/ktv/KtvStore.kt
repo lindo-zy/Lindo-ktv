@@ -53,6 +53,21 @@ class KtvStore {
     /** 各频段增益(dB)，逗号分隔；不同设备频段数可能不同，加载后会按实际频段数对齐。 */
     @JvmField var eqLevels = ""
     @JvmField var eqGlobalMix = false
+    // ===== 局域网点歌：曲库与歌曲文件由电脑端服务提供 =====
+    /** 电脑端点歌服务地址（`http://ip:port`）；为空时启动后自动在局域网里搜索。 */
+    @JvmField var lanServerUrl = ""
+    @JvmField var lanServerName = ""
+    // ===== 局域网共享（SMB）：电视直连 NAS / 电脑共享取歌曲文件 =====
+    /** 共享服务器（IP 或主机名）、端口、共享名、共享里放歌曲的目录（空 = 整个共享）。 */
+    @JvmField var smbHost = ""
+    @JvmField var smbPort = 445
+    @JvmField var smbShare = ""
+    @JvmField var smbPath = ""
+    @JvmField var smbUser = ""
+    @JvmField var smbPassword = ""
+    @JvmField var smbDomain = ""
+    /** 本机 SMB 代理的口令（首次启动随机生成后固定）：共享歌曲的下载地址靠它跨重启保持不变。 */
+    @JvmField var smbProxyToken = ""
     @JvmField val orderQueue = mutableListOf<Song>()
     @JvmField val sangHistory = mutableListOf<Song>()
     @JvmField val scoreHistory = mutableListOf<String>()
@@ -106,6 +121,16 @@ class KtvStore {
             eqPreset = root.optString("eqPreset", "自定义")
             eqLevels = root.optString("eqLevels", "")
             eqGlobalMix = root.optBoolean("eqGlobalMix", false)
+            lanServerUrl = root.optString("lanServerUrl", "")
+            lanServerName = root.optString("lanServerName", "")
+            smbHost = root.optString("smbHost", "")
+            smbPort = root.optInt("smbPort", 445)
+            smbShare = root.optString("smbShare", "")
+            smbPath = root.optString("smbPath", "")
+            smbUser = root.optString("smbUser", "")
+            smbPassword = root.optString("smbPassword", "")
+            smbDomain = root.optString("smbDomain", "")
+            smbProxyToken = root.optString("smbProxyToken", "")
             readSongs(root.optJSONArray("orderQueue"), orderQueue)
             readSongs(root.optJSONArray("sangHistory"), sangHistory)
             root.optJSONArray("scoreHistory").copyStringsTo(scoreHistory)
@@ -178,6 +203,16 @@ class KtvStore {
                 put("eqPreset", eqPreset)
                 put("eqLevels", eqLevels)
                 put("eqGlobalMix", eqGlobalMix)
+                put("lanServerUrl", lanServerUrl)
+                put("lanServerName", lanServerName)
+                put("smbHost", smbHost)
+                put("smbPort", smbPort)
+                put("smbShare", smbShare)
+                put("smbPath", smbPath)
+                put("smbUser", smbUser)
+                put("smbPassword", smbPassword)
+                put("smbDomain", smbDomain)
+                put("smbProxyToken", smbProxyToken)
                 put("orderQueue", writeSongs(orderQueue))
                 put("sangHistory", writeSongs(sangHistory))
                 put("scoreHistory", JSONArray(scoreHistory.take(100)))

@@ -42,7 +42,7 @@ def _print_banner(config: Config, app: LanApp) -> None:
     print("  电视端地址：http://%s:%d" % (addresses[0], config.port))
     for address in addresses[1:]:
         print("              http://%s:%d  （其它网卡，电视连不上时再试）" % (address, config.port))
-    print("  电视端操作：设置 → 局域网点歌 → 开启 → 搜索电脑上的服务")
+    print("  电视端操作：设置 → 局域网点歌 → 搜索电脑上的服务（搜不到就选「服务地址」手动填）")
     if catalog["available"] and not catalog["error"]:
         print("  曲库：可用，%s 首歌曲  (%s)" % (catalog["songs"], catalog["path"]))
     else:
