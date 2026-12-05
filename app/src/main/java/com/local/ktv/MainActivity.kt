@@ -533,6 +533,8 @@ class MainActivity : AppCompatActivity() {
         loadStateFromStore()
         // 曲库只走局域网里电脑端的点歌服务：先按上次保存的地址配置，启动流程再去连接 / 搜索。
         library.catalog.configure(store.lanServerUrl)
+        // 本地搜索索引每次启动清空重建（U 盘 / SMB 扫描后各自写入）。
+        runCatching { LocalSongIndex.get(this).clear() }
         // 歌曲文件：共享（SMB）上有的从共享拉，其余由电脑端提供（它已下载并校验好）；都不再走歌曲源取址。
         SongOkDownloadManager.urlProvider = SongOkDownloadManager.UrlProvider { song, _ ->
             when {
@@ -5006,17 +5008,22 @@ class MainActivity : AppCompatActivity() {
         // 数据库不可用或空查询时,回退到本地文件扫描
         val ql = q.lowercase()
         visibleSongs.clear()
-        for (song in library.allSongs()) {
-            val categoryOk = "全部" == category
-                    || (song.category != null && song.category == category)
-                    || ("本地" == category && !song.remote)
-                    || ("网络" == category && song.remote)
-            // 搜索文本纳入原始文件名：即便「歌名/歌手」方向解析有偏差，搜任一片段（歌名或歌手）仍能命中。
-            val text =
-                (song.title + " " + song.singer + " " + song.filename + " " + song.category + " " + song.language + " " + song.pinyin).lowercase()
-            if (isVisibleSong(song) && categoryOk && (ql.isEmpty() || text.contains(ql))) visibleSongs.add(
-                song
-            )
+        fun categoryOk(song: Song): Boolean = "全部" == category
+                || (song.category != null && song.category == category)
+                || ("本地" == category && !song.remote)
+                || ("网络" == category && song.remote)
+        // 有拼音索引时优先查索引（支持拼音 / 首字母）；没命中再退回内存遍历。
+        val indexed = if (q.isNotEmpty()) LocalSongIndex.get(this).search(q, 1000) else emptyList()
+        if (indexed.isNotEmpty()) {
+            for (song in indexed) {
+                if (isVisibleSong(song) && categoryOk(song)) visibleSongs.add(song)
+            }
+        } else {
+            for (song in library.allSongs()) {
+                val text =
+                    (song.title + " " + song.singer + " " + song.filename + " " + song.category + " " + song.language + " " + song.pinyin).lowercase()
+                if (isVisibleSong(song) && categoryOk(song) && (ql.isEmpty() || text.contains(ql))) visibleSongs.add(song)
+            }
         }
         Collections.sort(visibleSongs, compareBy { it.title!!.lowercase() })
         renderSongs()
@@ -9264,7 +9271,11 @@ class MainActivity : AppCompatActivity() {
     /** 扫描本机 / 导入目录 / U 盘上的歌曲，并把其中「曲库命名」的文件登记为可原地播放的来源。 */
     private fun scanLocalSongs(): List<Song> = library.scanLocal().also { songs ->
         songSources.indexUsb(songs)
-        if (songs.isNotEmpty()) main.post { if (!isFinishing && !isDestroyed) refreshLanStatus() }
+        if (songs.isNotEmpty()) {
+            // 写入本地拼音索引（U 盘来源），供搜索「歌名/歌手/拼音/首字母」。
+            runCatching { LocalSongIndex.get(this).replaceSource(LocalSongIndex.SOURCE_USB, songs) }
+            main.post { if (!isFinishing && !isDestroyed) refreshLanStatus() }
+        }
     }
 
     private fun <T> scanWithTimeout(timeoutMs: Long, block: () -> T): T? {
@@ -9751,6 +9762,8 @@ class MainActivity : AppCompatActivity() {
             when (smb.state) {
                 SmbSongSource.State.READY -> {
                     val singable = smb.songs().size
+                    // 共享歌曲写入本地拼音索引（SMB 来源），与 U 盘合并成同一份搜索库。
+                    runCatching { LocalSongIndex.get(this).replaceSource(LocalSongIndex.SOURCE_SMB, smb.songs()) }
                     toast("共享扫描完成：新增 $singable 首可直接点唱")
                     // 扫描在后台完成：若用户正停在「U盘/本地」页，立刻刷新让共享加进来的歌出现。
                     if (currentPage == "U盘") filterSongs("本地", "")
@@ -10288,10 +10301,12 @@ class MainActivity : AppCompatActivity() {
     private fun loadBrowsePage() {
         if (!library.catalog.isAvailable()) {
             // 电脑端不在：本地（U 盘 + SMB）兜底，不依赖 muse.db，也不阻塞等待。
-            if (loadLocalBrowseFallback()) return
+            if (loadLocalBrowseFallback(showEmpty = true)) return
             awaitCatalog()
             return
         }
+        // 电脑端在：先查本地拼音索引，命中就直接显示（本地优先），没有才走后端曲库。
+        if (loadLocalBrowseFallback(showEmpty = false)) return
         catalogRefreshPending = false
         busy(false, "")
         val requestVersion = ++browseRequestVersion
@@ -10322,23 +10337,37 @@ class MainActivity : AppCompatActivity() {
         requestBrowsePage(key, requestVersion, true)
     }
 
-    /** 电脑端不可用时的本地浏览/搜索兜底：只查 allSongs（U 盘 + SMB），不依赖 muse.db。 */
-    private fun loadLocalBrowseFallback(): Boolean {
-        if (browseMode !in setOf("search", "hot", "language")) return false
-        val query = activeSearchQuery.trim().lowercase()
-        val language = searchLanguage
-        val filtered = library.allSongs().filter(::isVisibleSong).filter { song ->
-            val langOk = language.isEmpty() || language == "全部" || song.language == language
-            // 歌名、歌手、原始文件名都参与匹配：搜「周杰伦」或「暗号」都能命中「暗号-周杰伦」。
-            val text = listOfNotNull(song.title, song.singer, song.filename, song.pinyin)
-                .joinToString(" ").lowercase()
-            langOk && (query.isEmpty() || text.contains(query))
+    /**
+     * 本地（U 盘 + SMB）浏览/搜索兜底，数据来自 [LocalSongIndex]（拼音索引，不依赖 muse.db）。
+     * [showEmpty] 为 false 时，无结果就返回 false、交给电脑端兜底；为 true 时连空态也接管。
+     */
+    private fun loadLocalBrowseFallback(showEmpty: Boolean): Boolean {
+        val songs: List<Song> = when (browseMode) {
+            "search" -> {
+                val q = activeSearchQuery.trim()
+                if (q.isEmpty()) return false
+                // 优先用拼音索引（全拼/首字母）；索引还没建（未扫描）时退回内存匹配。
+                LocalSongIndex.get(this).search(q, SongCatalog.PAGE_SIZE * 40).ifEmpty {
+                    library.allSongs().filter(::isVisibleSong).filter { s ->
+                        listOfNotNull(s.title, s.singer, s.filename, s.pinyin)
+                            .joinToString(" ").contains(q, true)
+                    }
+                }
+            }
+            "hot", "language" -> {
+                val language = searchLanguage
+                library.allSongs().filter(::isVisibleSong).filter {
+                    language.isEmpty() || language == "全部" || it.language == language
+                }
+            }
+            else -> return false
         }
-        val total = filtered.size
+        if (songs.isEmpty() && !showEmpty) return false
         val pageSize = SongCatalog.PAGE_SIZE
+        val total = songs.size
         val from = (browsePage * pageSize).coerceAtMost(total)
         visibleSongs.clear()
-        visibleSongs.addAll(filtered.drop(from).take(pageSize))
+        visibleSongs.addAll(songs.drop(from).take(pageSize))
         browseTotalCount = total
         browseTotalPages = (total + pageSize - 1) / pageSize
         renderSongList()
