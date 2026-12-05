@@ -21,4 +21,5 @@ gradle.properties
 
 # Temp files
 .tmp_muse.db
-tools/__pycache__/
+# tools 目录（本地脚本/工具）不入库、不上远程仓库
+tools/
