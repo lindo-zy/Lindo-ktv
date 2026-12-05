@@ -160,6 +160,59 @@ tick(); setInterval(tick, 2000);
 """
 
 
+PICK_PAGE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>麦动 KTV 点歌台</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font-family:system-ui,"Microsoft YaHei",sans-serif;background:#17052f;color:#eee;margin:0;padding:20px}
+h1{font-size:20px;margin:0 0 12px} h2{font-size:16px;margin:18px 0 8px;color:#c4b5fd}
+.row{display:flex;gap:8px;margin-bottom:12px}
+input{flex:1;padding:10px;border-radius:8px;border:1px solid #4a2f78;background:#1f1138;color:#eee;font-size:15px}
+button{padding:10px 16px;border:0;border-radius:8px;background:#8b5cf6;color:#fff;font-size:15px;cursor:pointer}
+button.ghost{background:#3a2463}
+.card{background:#1f1138;border:1px solid #3f2568;border-radius:10px;padding:10px 12px;margin:6px 0;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.t{font-size:15px} .s{color:#a99bc9;font-size:13px}
+.empty{color:#a99bc9;font-size:13px;padding:8px}
+</style></head><body>
+<h1>麦动 KTV 点歌台 <span class="s" id="qcount"></span></h1>
+<div class="row"><input id="q" placeholder="搜歌名 / 歌手，回车搜索"><button id="go">搜索</button></div>
+<div id="results"><div class="empty">输入关键字搜索曲库</div></div>
+<h2>已点队列</h2>
+<div id="queue"><div class="empty">队列为空</div></div>
+<script>
+const $=s=>document.querySelector(s);
+function esc(v){return String(v==null?'':v).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+async function search(){
+  const kw=$('#q').value.trim(); if(!kw) return;
+  $('#results').innerHTML='<div class="empty">搜索中…</div>';
+  try{
+    const sql="SELECT s.name, s.filename, (SELECT group_concat(sg.name,'、') FROM song_singer_relations ssr INNER JOIN singers sg ON sg.id=ssr.singer_id WHERE ssr.song_id=s.id) AS singers FROM songs s WHERE s.deleted_at IS NULL AND (s.name LIKE ? OR s.name_trim LIKE ?) LIMIT 30";
+    const r=await fetch('/api/catalog/query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql,args:['%'+kw+'%','%'+kw+'%']})});
+    const d=await r.json();
+    if(!d.ok){$('#results').innerHTML='<div class="empty">'+esc(d.error||'搜索失败')+'</div>';return;}
+    const rows=d.rows||[];
+    if(!rows.length){$('#results').innerHTML='<div class="empty">没有找到</div>';return;}
+    $('#results').innerHTML=rows.map(row=>{const name=esc(row[0]),fn=esc(row[1]),sg=esc(row[2]||'');
+      return '<div class="card"><div><div class="t">'+name+'</div><div class="s">'+sg+'</div></div><button data-f="'+fn+'" data-n="'+name+'" data-s="'+sg+'">点歌</button></div>';}).join('');
+  }catch(e){$('#results').innerHTML='<div class="empty">'+esc(e.message)+'</div>';}
+}
+async function addSong(file,title,singer){
+  await fetch('/api/queue',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({file,title,singer})});
+  loadQueue();
+}
+async function loadQueue(){
+  try{const d=await (await fetch('/api/queue')).json(); const items=d.items||[];
+    $('#qcount').textContent=items.length?('（已点 '+items.length+' 首）'):'';
+    $('#queue').innerHTML=items.length?items.map(it=>'<div class="card"><div><div class="t">'+esc(it.title||it.file)+'</div><div class="s">'+esc(it.singer||'')+(it.by?' · '+esc(it.by)+' 点':'')+'</div></div></div>').join(''):'<div class="empty">队列为空</div>';
+  }catch(e){}
+}
+$('#go').onclick=search; $('#q').addEventListener('keydown',e=>{if(e.key==='Enter')search();});
+$('#results').addEventListener('click',e=>{const b=e.target.closest('button[data-f]'); if(b) addSong(b.dataset.f,b.dataset.n,b.dataset.s);});
+loadQueue(); setInterval(loadQueue,2000);
+</script></body></html>
+"""
+
+
 class LanRequestHandler(BaseHTTPRequestHandler):
     server_version = "MaidongLanServer/1.0"
     protocol_version = "HTTP/1.1"
@@ -277,6 +330,12 @@ class LanRequestHandler(BaseHTTPRequestHandler):
         if method in ("GET", "HEAD") and path in ("/", "/index.html"):
             return self._send_bytes(
                 STATUS_PAGE.encode("utf-8"), 200, "text/html; charset=utf-8",
+                {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                                            "script-src 'unsafe-inline'; connect-src 'self'"},
+            )
+        if method in ("GET", "HEAD") and path == "/pick":
+            return self._send_bytes(
+                PICK_PAGE.encode("utf-8"), 200, "text/html; charset=utf-8",
                 {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
                                             "script-src 'unsafe-inline'; connect-src 'self'"},
             )

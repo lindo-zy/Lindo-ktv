@@ -35,6 +35,8 @@
    同一页的「曲库服务」一行会显示已连接的服务名和曲库规模。
 
 浏览器打开 `http://<电脑IP>:8787/` 可以看到状态页（曲库概况、已缓存歌曲、正在下载的任务）。
+`http://<电脑IP>:8787/pick` 是**点歌台**：搜索曲库、点歌入队、实时查看已点队列（手机 / 电脑浏览器都能用）。
+队列持久化在 `data/queue.json`，电脑或电视重启都不丢。
 
 ## 命令行与配置
 
@@ -72,6 +74,11 @@ python lan_server.py [--db muse.db] [--songs DIR] [--port 8787] [--no-strict-url
 | POST | `/api/songs/{文件名}/prepare` | 没有就排队下载，立即返回当前状态（就绪 200，否则 202） |
 | POST | `/api/songs/{文件名}/cancel` | 取消这首歌正在进行的下载，返回当前状态（带 `cancelled`） |
 | GET | `/files/{文件名}` | 歌曲文件本体，支持单段 `Range`（`206` / 不满足 `416`），供电视端多线程下载 |
+| POST | `/api/queue` | 点歌入队：请求体 `{"file","by","title","singer"}`，返回 `{ok, item}`（201） |
+| GET | `/api/queue` | 队列列表：`{ok, items:[{id,file,title,singer,by,added_at}]}` |
+| GET | `/api/queue/next` | 队头待播：`{ok, item}`，队列空时 `item` 为 `null` |
+| POST | `/api/queue/{id}/done` | 播完出队：`{ok, removed}` |
+| DELETE | `/api/queue/{id}` | 删除队列中的某一项：`{ok, removed}` |
 | UDP | 同端口 | 收到内容含 `ktv-lan-discover` 的数据报后，向来源地址单播应答 `/api/ping` 的内容并附带 `"type":"ktv-lan-server"` |
 
 访问限制（防浏览器里的网页跨站调用）：`Host` 必须是 IP 或 `localhost`；带 `Origin` 时来源主机也必须是 IP。
