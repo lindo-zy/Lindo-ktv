@@ -109,14 +109,31 @@ class LanServerClient @JvmOverloads constructor(
     /** 电视端不再需要（用户删掉了待下载项）；返回取消后的状态。 */
     fun cancel(name: String): SongStatus = SongStatus(call("POST", songPath(name) + "/cancel", JSONObject()))
 
-    fun fileUrl(name: String): String = baseUrl + "/files/" + name
+    fun fileUrl(name: String): String = baseUrl + "/files/" + encodeSegment(name)
+
+    /** 电脑端点歌队列：手机 / 电脑打开 `/pick` 点进来的歌都在这份队列里。 */
+    fun queueItems(): List<JSONObject> {
+        val json = call("GET", "/api/queue", null)
+        val array = json.optJSONArray("items") ?: return emptyList()
+        return (0 until array.length()).mapNotNull { index -> array.optJSONObject(index) }
+    }
+
+    /** 播完出队；幂等，重复调用只会返回 removed=false。 */
+    fun queueDone(itemId: String) {
+        if (itemId.isEmpty()) return
+        call("POST", "/api/queue/$itemId/done", JSONObject())
+    }
 
     /** 任意 GET 接口（测试用：验证错误码的传递）。 */
     internal fun getJson(path: String): JSONObject = call("GET", path, null)
 
+    /** 文件名里会有中文和 `+`，拼进 URL 前必须编码，否则播放器/下载器打不开。 */
+    private fun encodeSegment(value: String): String =
+        java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
     private fun songPath(name: String): String {
         require(validFileName(name)) { "歌曲文件名不合法：$name" }
-        return "/api/songs/$name"
+        return "/api/songs/" + encodeSegment(name)
     }
 
     // ── HTTP ──────────────────────────────────────────────────────────────
@@ -217,8 +234,9 @@ class LanServerClient @JvmOverloads constructor(
         private const val CONNECT_TIMEOUT_MS = 3_000
         private const val READ_TIMEOUT_MS = 30_000
         private const val MAX_BODY_BYTES = 24 * 1024 * 1024
-        private const val NAME_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$"
-        private val NAME_REGEX = Regex(NAME_PATTERN)
+        // 共享里有「歌手+歌名.mp4」这类中文名，不能用 ASCII 白名单；
+        // 与电脑端 songstore.valid_name 保持一致：拦路径分隔符、非法字符与路径穿越。
+        private val INVALID_NAME_CHARS = charArrayOf('/', '\\', ':', '*', '?', '"', '<', '>', '|')
 
         /** 把用户输入整理成 `http://ip:port`；不是「IPv4 或 localhost + 可选端口」时返回 null。 */
         @JvmStatic
@@ -263,11 +281,13 @@ class LanServerClient @JvmOverloads constructor(
             }
         }
 
-        /** 与电脑端 `songstore.valid_name` 完全一致：文件名就是曲库里的 `songs.filename`。 */
+        /** 与电脑端 `songstore.valid_name` 保持一致：单段名字、允许中文，拦路径穿越。 */
         @JvmStatic
         fun validFileName(name: String?): Boolean {
             val value = name ?: return false
-            if (!NAME_REGEX.matches(value) || ".." in value) return false
+            if (value.isEmpty() || value.length > 200) return false
+            if (".." in value || value.startsWith(".")) return false
+            if (value.any { it in INVALID_NAME_CHARS || it.code < 0x20 }) return false
             val dot = value.lastIndexOf('.')
             if (dot <= 0 || dot == value.length - 1) return false
             val extension = value.length - dot - 1

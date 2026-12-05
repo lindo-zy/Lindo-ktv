@@ -297,6 +297,20 @@ class MainActivity : AppCompatActivity() {
         listener = lanListener,
     )
 
+    /** 电脑端点歌队列里已经并入本机的项 id，避免重复加入。 */
+    private val consumedQueueIds = LinkedHashSet<String>()
+
+    /** 本机歌曲 stableId → 电脑端队列项 id；播完 / 切歌时用它出队。 */
+    private val queueIdBySongId = HashMap<String, String>()
+    private var queuePolling = false
+    private val remoteQueuePoller = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            pollRemoteQueue()
+            main.postDelayed(this, if (library.catalog.isAvailable()) 3_000L else 8_000L)
+        }
+    }
+
     /**
      * 歌曲文件的三个外部来源，查找顺序：本机已下载 → U 盘 → 局域网共享（SMB）→ 电脑端服务。
      * U 盘上的同名文件原地播放；共享上的经本机回环代理拉到本机；都没有才让电脑端准备。
@@ -637,6 +651,7 @@ class MainActivity : AppCompatActivity() {
         connectCatalog("startup")
         main.postDelayed(catalogRetryRunnable, CATALOG_RETRY_MS)
         startRemoteServer()
+        startRemoteQueuePolling()
         updateMobileQrOverlay()
         // 广告过滤已按需求全部移除: 启动时不再清理任何"注入广告副本"本地文件。
         // 预热公放候选缓存（独立守护线程 + 内部超时），让之后的「切歌 → 公放」零 I/O。
@@ -839,6 +854,8 @@ class MainActivity : AppCompatActivity() {
         main.removeCallbacks(lyricTicker)
         main.removeCallbacks(autoFullscreenRunnable)
         main.removeCallbacks(remoteNetworkMonitor)
+        queuePolling = false
+        main.removeCallbacks(remoteQueuePoller)
         KtvNetworkMonitor.stop()
         stopRecording(false)
         unregisterMicInputWatcher()
@@ -2611,6 +2628,8 @@ class MainActivity : AppCompatActivity() {
         fullScreenQrOverlay = null
         fullScreenNetworkBadge = null
         fullScreenChromeVisible = false
+        seekHintView = null
+        main.removeCallbacks(seekHintHide)
         main.removeCallbacks(hideFullScreenChromeRunnable)
         scheduleAutoFullscreen()
     }
@@ -2632,12 +2651,87 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var seekHintView: TextView? = null
+    private val seekHintHide = Runnable { seekHintView?.visibility = View.GONE }
+
+    /**
+     * 遥控器快退/快进：短按 ±10 秒；长按由系统的重复按键驱动，
+     * 按 repeatCount 加速（2~4 次 ±20 秒，再往后 ±60 秒），做到"按住不放一直快进"。
+     */
+    private fun seekRelative(direction: Int, repeatCount: Int) {
+        val p = player ?: return
+        val duration = runCatching { p.duration }.getOrDefault(0)
+        if (duration <= 0) return
+        val step = when {
+            repeatCount <= 1 -> 10_000
+            repeatCount <= 4 -> 20_000
+            else -> 60_000
+        }
+        val current = runCatching { p.currentPosition }.getOrDefault(0)
+        val target = (current + direction * step).coerceIn(0, max(0, duration - 800))
+        runCatching {
+            p.seekTo(target)
+            prepareExternalVocal(currentSong, target)
+        }
+        updateLyricView()
+        updateFullScreenProgress()
+        showSeekHint(
+            (if (direction > 0) "快进 " else "快退 ") + (step / 1000) + " 秒  ·  " +
+                formatPlaybackTime(target) + " / " + formatPlaybackTime(duration),
+        )
+    }
+
+    /** 遥控器在进度条上松手：把 SeekBar 当前位置真正落到播放器。 */
+    private fun commitSeekBarPosition() {
+        val bar = fullScreenSeekBar ?: return
+        val position = bar.progress
+        runCatching {
+            player?.seekTo(position)
+            prepareExternalVocal(currentSong, position)
+        }
+        fullScreenSeeking = false
+        updateLyricView()
+        persistRuntimeState()
+        updateFullScreenProgress()
+    }
+
+    private fun showSeekHint(text: String) {
+        val container = fullScreenContainer ?: return
+        var view = seekHintView
+        if (view == null || view.parent == null) {
+            view = TextView(this).apply {
+                setTextColor(Color.WHITE)
+                textSize = 20f
+                gravity = Gravity.CENTER
+                setPadding(dp(20), dp(10), dp(20), dp(10))
+                setBackgroundColor(Color.argb(150, 0, 0, 0))
+            }
+            container.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER,
+                ),
+            )
+            seekHintView = view
+        }
+        view.text = text
+        view.visibility = View.VISIBLE
+        main.removeCallbacks(seekHintHide)
+        main.postDelayed(seekHintHide, 800L)
+    }
+
     private fun updateFullScreenProgress() {
         if (!isFullScreen || player == null || fullScreenSeekBar == null) return
         runCatching {
             val duration = max(0, player!!.duration)
             val position = max(0, player!!.currentPosition)
-            if (duration > 0) fullScreenSeekBar!!.max = duration
+            if (duration > 0) {
+                fullScreenSeekBar!!.max = duration
+                // 遥控器左右键的步长：每按一次 10 秒（默认步长会细到 1%，按到手酸）。
+                fullScreenSeekBar!!.keyProgressIncrement = min(10_000, duration)
+            }
             if (!fullScreenSeeking) fullScreenSeekBar!!.progress = min(position, max(1, duration))
             fullScreenTime?.text = formatPlaybackTime(position) + " / " + formatPlaybackTime(duration)
         }
@@ -5322,6 +5416,13 @@ class MainActivity : AppCompatActivity() {
                 playLocalFile(song)
             } else {
                 playbackPreparing = true
+                // 流式直读：共享/电脑端上的歌不落盘，直接把 URL 交给播放器。
+                val streamUrl = streamUrlFor(song)
+                if (streamUrl != null) {
+                    toast("加载中: " + song.title + "...")
+                    playStreamUrl(song, streamUrl)
+                    return
+                }
                 // 统一使用支持断点续传和下载地址重试的下载管理器。
                 if (isDownloading(song)) {
                     showDownloadProgressFor(song)
@@ -5333,6 +5434,37 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (e: Exception) {
             toast("播放失败：" + e.message)
+        }
+    }
+
+    /**
+     * 能直接交给播放器播的流地址。共享歌走本机回环代理（支持 Range），
+     * 电脑端上的歌走 `/files`。拿不到返回 null，调用方回退到「先下载再播」。
+     */
+    private fun streamUrlFor(song: Song?): String? {
+        if (song == null || song.remote) return null
+        // 共享优先：本机代理直读，不经过电脑端
+        songSources.smb.urlFor(song.filename)?.let { return it }
+        song.smbPath?.let { path -> songSources.smb.proxyUrl(path)?.let { return it } }
+        // 电脑端 /files/{name}（电脑端不可用时 fileUrl 返回 null）
+        return library.catalog.fileUrl(song.filename)
+    }
+
+    /** 直接把流地址交给 IJK 播，不落盘。失败由 onError 降级成下载。 */
+    private fun playStreamUrl(song: Song, url: String) {
+        try {
+            playbackPreparing = true
+            Log.i(TAG, "playStreamUrl song=${stableId(song)} url=$url")
+            player!!.stopPlayback()
+            setupPlayerListeners(song, 0, playbackGeneration)
+            player!!.setVideoURI(Uri.parse(url))
+            if (playWhenPrepared) player!!.start()
+        } catch (e: Exception) {
+            playbackPreparing = false
+            Log.e(TAG, "playStreamUrl error: " + e.message, e)
+            toast("流播放失败，改为下载：" + song.title)
+            playbackPreparing = true
+            fetchSong(song)
         }
     }
 
@@ -5551,12 +5683,23 @@ class MainActivity : AppCompatActivity() {
                 "PLAY-ERR id=${song?.let(::extractTid)} title=${song?.title} what=$what extra=$extra" +
                     (if (hasPlayableLocalFile(song)) " local" else " stream"),
             )
-            if (songRetryCount < 2 && song != null && hasPlayableLocalFile(song)) {
+            val failing = song
+            val localReady = failing != null && hasPlayableLocalFile(failing)
+            if (failing != null && !localReady && !failing.remote && songRetryCount == 0) {
+                // 流地址播不动（网络 / 代理 / 解码）：只降级一次，改成「下载后播」，
+                // 下载完由 onDownloadComplete 的 switchToLocalPlayback 接着播当前位置。
+                songRetryCount = 1
+                toast("流播放失败，改为下载：" + failing.title)
+                playbackPreparing = true
+                fetchSong(failing)
+                return@OnErrorListener true
+            }
+            if (songRetryCount < 2 && failing != null && (localReady || hasPlayableLocalFile(failing))) {
                 songRetryCount++
                 val retry = songRetryCount
                 main.postDelayed(Runnable {
                     toast("播放重试 " + retry + "/2")
-                    playLocalFile(song)
+                    playLocalFile(failing)
                 }, 700L * retry)
             } else {
                 songRetryCount = 0
@@ -5890,10 +6033,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 按稳定 ID 从已点队列移除歌曲(等价于移除“当前播放”，但不依赖对象实例相等)。 */
+    /** 队列项与本机歌曲的稳定对应键：文件名（不受 path / id 变化影响）。 */
+    private fun queueKey(song: Song?): String? =
+        song?.filename?.takeIf { it.isNotEmpty() }?.lowercase()
+
     private fun removeFromQueueByStableId(song: Song) {
         val id = stableId(song)
-        val index = orderQueue!!.indexOfFirst { stableId(it) == id }
+        // 先按文件名匹配（path 可能在播放时被改写），再退回稳定 ID
+        val index = orderQueue!!.indexOfFirst {
+            (it.filename != null && it.filename == song.filename) || stableId(it) == id
+        }
         if (index >= 0) orderQueue!!.removeAt(index)
+        // 这首歌来自电脑端队列：播完 / 切歌时同步出队，否则下次轮询会把它再加回来。
+        queueKey(song)?.let { key ->
+            queueIdBySongId.remove(key)?.let { queueId ->
+                Log.i(TAG, "QUEUE-OUT title=${song.title} key=$key id=$queueId index=$index")
+                val client = library.catalog.httpClient()
+                if (client != null) io.execute { runCatching { client.queueDone(queueId) } }
+            }
+        }
     }
 
     /**
@@ -9083,13 +9241,6 @@ class MainActivity : AppCompatActivity() {
             SettingsEntry(R.drawable.ott_ic_data_setting, "数据设置", "歌曲下载、歌曲文件相关设置") { showSettingsSection(1) },
             SettingsEntry(R.drawable.ott_ic_play, "播放设置", "播放器、视频窗口相关设置") { showSettingsSection(2) },
             SettingsEntry(R.drawable.ott_ic_sound, "声音设置") { showSoundSettingsDialog() },
-            SettingsEntry(
-                R.drawable.ott_ic_data_upgrade,
-                "应用更新",
-                "当前版本 ${BuildConfig.VERSION_NAME}，更新来源：Gitea Release",
-                "检查更新",
-            ) { checkAppUpdate(true) },
-            SettingsEntry(R.drawable.ott_ic_about_us, "关于", actionText = "查看") { showAboutDialog() },
         )
         activeSettingsEntries = entries
         songList!!.setDivider(ColorDrawable(Color.TRANSPARENT))
@@ -9457,7 +9608,10 @@ class MainActivity : AppCompatActivity() {
         val info = library.catalog.serverInfo()
         return if (library.catalog.isAvailable() && info != null) {
             "已连接 ${info.name.ifEmpty { library.catalog.serverDisplayHost() }} · ${info.summary()}" +
-                (if (songSources.smb.state == SmbSongSource.State.READY) " · 共享 ${songSources.smb.songCount} 首" else "")
+                // songCount 只是「编号.ts」索引条数，共享里更常见的是「歌手+歌名.mp4」，
+                // 两者互斥，合起来才是真正能点唱的数量。
+                (if (songSources.smb.state == SmbSongSource.State.READY)
+                    " · 共享 ${songSources.smb.songCount + songSources.smb.songs().size} 首" else "")
         } else {
             "未连接电脑端曲库"
         }
@@ -10954,7 +11108,7 @@ class MainActivity : AppCompatActivity() {
     private fun isSongReadyForQueue(song: Song): Boolean =
         hasPlayableLocalFile(song) || SongOkDownloadManager.isDownloaded(song)
 
-    private fun addReadySongToQueue(song: Song) {
+    private fun addReadySongToQueue(song: Song, announce: Boolean = true) {
         if (orderQueue!!.contains(song)) return
         val wasQueueEmpty = orderQueue!!.isEmpty()
         orderQueue.add(song)
@@ -10965,8 +11119,65 @@ class MainActivity : AppCompatActivity() {
         saveState()
         updateOrderBadge()
         if (currentPage == "已点" || currentPage == "首页") renderQueue()
-        toast("已点: " + song.title + (if (song.singer != null) " - " + song.singer else ""))
+        if (announce) toast("已点: " + song.title + (if (song.singer != null) " - " + song.singer else ""))
         if (wasQueueEmpty) play(song)
+    }
+
+    /**
+     * 电脑端点歌队列消费：手机 / 电脑打开 `/pick` 点歌后，电视定时取走并加入本机已点。
+     * 只在电脑端可用时工作；断连不影响本机清单与播放。
+     */
+    private fun startRemoteQueuePolling() {
+        if (queuePolling) return
+        queuePolling = true
+        main.removeCallbacks(remoteQueuePoller)
+        main.postDelayed(remoteQueuePoller, 4_000L)
+    }
+
+    private fun pollRemoteQueue() {
+        val client = library.catalog.httpClient() ?: return
+        if (!library.catalog.isAvailable()) return
+        io.execute {
+            val items = runCatching { client.queueItems() }.getOrNull() ?: return@execute
+            val pending = items.filter { item ->
+                val id = item.optString("id")
+                id.isNotEmpty() && !consumedQueueIds.contains(id)
+            }
+            if (pending.isEmpty()) return@execute
+            main.post {
+                var added = 0
+                for (item in pending) {
+                    val id = item.optString("id")
+                    val file = item.optString("file")
+                    if (id.isEmpty() || !LanServerClient.validFileName(file)) continue
+                    val song = Song.fromQueueItem(
+                        file,
+                        item.optString("title"),
+                        item.optString("singer"),
+                    )
+                    val key = queueKey(song) ?: continue
+                    consumedQueueIds.add(id)
+                    // 已经在已点清单里（重复点同一首）：这条直接出队，别在电脑端堆着
+                    if (orderQueue!!.any { queueKey(it) == key }) {
+                        io.execute { runCatching { client.queueDone(id) } }
+                        continue
+                    }
+                    queueIdBySongId[key] = id
+                    addReadySongToQueue(song, announce = false)
+                    added++
+                }
+                if (consumedQueueIds.size > 600) {
+                    val iterator = consumedQueueIds.iterator()
+                    repeat(200) { if (iterator.hasNext()) { iterator.next(); iterator.remove() } }
+                }
+                if (added > 0) {
+                    updateOrderBadge()
+                    if (currentPage == "已点" || currentPage == "首页") renderQueue()
+                    toast("已接收点歌 $added 首")
+                    Log.i(TAG, "QUEUE-IN added=$added total=${orderQueue!!.size} pending=${pending.size}")
+                }
+            }
+        }
     }
 
     private fun scheduleAutoFullscreen() {
@@ -11160,10 +11371,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // 进度条用遥控器操作时：按键只让 SeekBar 改数字（系统行为），
+        // onStopTrackingTouch 只在触摸时触发，所以松手要在这里补一次真正的 seek。
+        if (event.action == KeyEvent.ACTION_UP && isFullScreen &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) &&
+            fullScreenSeekBar != null && window.decorView.findFocus() === fullScreenSeekBar
+        ) {
+            commitSeekBarPosition()
+            return true
+        }
         if (event.getAction() != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
         focusRestoreSerial++
         val code = event.getKeyCode()
         if (isFullScreen) {
+            // 纯播放态（控制条隐藏）左右键 = 快退/快进：短按 10 秒，长按按重复次数加速。
+            if (!fullScreenChromeVisible &&
+                (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)
+            ) {
+                seekRelative(if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1, event.repeatCount)
+                return true
+            }
             val center = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
                 code == KeyEvent.KEYCODE_NUMPAD_ENTER
             val direction = code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT ||

@@ -144,6 +144,23 @@ class Song {
             album = ""
         }
 
+        /**
+         * 电脑端点歌队列里的一项：只保证有文件名，标题/歌手可能为空。
+         * 播放时由 streamUrlFor 决定走共享代理还是电脑端 /files。
+         */
+        @JvmStatic
+        fun fromQueueItem(file: String, title: String, singer: String): Song = Song().apply {
+            val base = stripExt(file)
+            val parsed = parseName(base)
+            filename = file
+            this.title = title.ifEmpty { parsed.first }
+            this.singer = singer.ifEmpty { parsed.second }
+            category = "本地"
+            pinyin = initials("${this.title} ${this.singer}")
+            path = null
+            album = ""
+        }
+
         @JvmStatic
         fun remote(json: JSONObject): Song = Song().apply {
             id = json.optString("id", json.optString("url"))
