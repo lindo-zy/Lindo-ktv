@@ -211,15 +211,26 @@ class Song {
         private fun parseName(value: String): Pair<String, String> {
             var clean = value.replace(Regex("\\s+"), " ").trim()
             clean = clean.replace(Regex("^[0-9]+[.、_\\- ]+"), "").trim()
-            // 命名规范：「歌名-歌手」或「歌名+歌手」——歌名在前、歌手在后，不含空格与其他字符。
-            // 取最先出现的分隔符：歌手名自身可能含 '-'（如 A-Lin），先切 '+' 才对。
-            val split = listOf("+", "＋", "-", "－", "—", "–", "_")
-                .mapNotNull { sep -> clean.indexOf(sep).takeIf { it > 0 }?.let { it to sep } }
-                .minByOrNull { it.first }
-            if (split != null) {
-                val first = clean.substring(0, split.first).trim()
-                val second = clean.substring(split.first + split.second.length).trim()
-                if (first.isNotEmpty() && second.isNotEmpty()) return first to second
+            // 命名规范：**歌手在前、歌名在后**，分隔符 '+' 或 '-'。
+            // 先认 '+'：歌手名常本身含 '-'（如 A-Lin），若先按 '-' 切会切成 "A" / "Lin+回家"。
+            val plus = clean.indexOfFirst { it == '+' || it == '＋' }
+            var splitAt = -1
+            var sepLen = 1
+            if (plus > 0 && plus < clean.length - 1) {
+                splitAt = plus
+            } else {
+                val minus = listOf("-", "－", "—", "–", "_")
+                    .mapNotNull { s -> clean.indexOf(s).takeIf { it > 0 }?.let { it to s.length } }
+                    .minByOrNull { it.first }
+                if (minus != null && minus.first < clean.length - minus.second) {
+                    splitAt = minus.first
+                    sepLen = minus.second
+                }
+            }
+            if (splitAt > 0 && splitAt < clean.length - sepLen) {
+                val singer = clean.substring(0, splitAt).trim()
+                val title = clean.substring(splitAt + sepLen).trim()
+                if (singer.isNotEmpty() && title.isNotEmpty()) return title to singer
             }
             return (clean.ifEmpty { "未命名歌曲" }) to "本地歌曲"
         }
