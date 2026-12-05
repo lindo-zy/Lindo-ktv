@@ -211,35 +211,17 @@ class Song {
         private fun parseName(value: String): Pair<String, String> {
             var clean = value.replace(Regex("\\s+"), " ").trim()
             clean = clean.replace(Regex("^[0-9]+[.、_\\- ]+"), "").trim()
-            // 「歌手+歌名」是 KTV 曲库最常见的命名之一（本项目 U 盘曲库即为此格式）。
-            // 必须先于 "-" 判断：歌手名本身常含连字符（A-Lin+回家），若先按 "-" 切
-            // 会得到 "A" / "Lin+回家" 这种错误结果。以 "+" 为分隔符时约定 singer 在前。
-            for (plus in listOf("+", "＋")) {
-                val index = clean.indexOf(plus)
-                if (index <= 0 || index >= clean.length - plus.length) continue
-                val first = clean.substring(0, index).trim()
-                val second = clean.substring(index + plus.length).trim()
-                if (first.isEmpty() || second.isEmpty()) continue
-                return second to first
-            }
-            for (separator in listOf(" - ", "-", "_", "－", "—", "–")) {
-                val index = clean.indexOf(separator)
-                if (index <= 0 || index >= clean.length - separator.length) continue
-                val first = clean.substring(0, index).trim()
-                val second = clean.substring(index + separator.length).trim()
-                if (first.isEmpty() || second.isEmpty()) continue
-                // 约定：'+' 为「歌手+歌名」（上方已处理）；其余的 '-'、'_' 等按「歌名-歌手」——歌名在前。
-                // 不再靠长度猜方向：那会把「暗号-周杰伦」猜成 歌名=周杰伦、歌手=暗号。
-                return first to second
+            // 命名规范：「歌名-歌手」或「歌名+歌手」——歌名在前、歌手在后，不含空格与其他字符。
+            // 取最先出现的分隔符：歌手名自身可能含 '-'（如 A-Lin），先切 '+' 才对。
+            val split = listOf("+", "＋", "-", "－", "—", "–", "_")
+                .mapNotNull { sep -> clean.indexOf(sep).takeIf { it > 0 }?.let { it to sep } }
+                .minByOrNull { it.first }
+            if (split != null) {
+                val first = clean.substring(0, split.first).trim()
+                val second = clean.substring(split.first + split.second.length).trim()
+                if (first.isNotEmpty() && second.isNotEmpty()) return first to second
             }
             return (clean.ifEmpty { "未命名歌曲" }) to "本地歌曲"
-        }
-
-        private fun looksLikeSinger(singer: String, title: String): Boolean {
-            val value = singer.lowercase()
-            if (containsAny(value, "群星", "合唱", "乐队", "组合")) return true
-            if (containsAny(value, "mv", "伴奏", "karaoke")) return false
-            return singer.length <= 8 && title.length >= 2
         }
 
         private fun inferLanguage(context: String): String {
