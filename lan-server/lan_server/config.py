@@ -43,6 +43,7 @@ class Config:
     vn: str = DEFAULT_VN
     device_mac: str = ""
     device_sn: str = DEFAULT_SN
+    queue_path: Path = Path("data/queue.json")
 
 
 def _read_json_config() -> dict:
@@ -134,6 +135,7 @@ def load_config(argv: Optional[List[str]] = None) -> Config:
         vn=str(_first(raw.get("vn"), DEFAULT_VN) or DEFAULT_VN),
         device_mac=mac,
         device_sn=sn,
+        queue_path=data_dir / "queue.json",
     )
     if not 1 <= config.port <= 65535:
         raise SystemExit("端口必须在 1~65535 之间")

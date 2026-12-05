@@ -9,6 +9,7 @@ from .catalog import Catalog
 from .config import Config, load_config
 from .discovery import DiscoveryResponder
 from .httpd import LanApp, LanHttpServer, local_ipv4_addresses
+from .queue import PlayQueue
 from .songsource import SongSource
 from .songstore import SongStore
 
@@ -30,8 +31,9 @@ def build_app(config: Config) -> "tuple[LanApp, SongStore]":
         resolution=config.resolution,
     )
     store = SongStore(str(config.songs_dir), source, strict_url_check=config.strict_url_check)
+    queue = PlayQueue(str(config.queue_path))
     name = socket.gethostname().split(".")[0] or "PC"
-    return LanApp(config, catalog, store, name, VERSION), store
+    return LanApp(config, catalog, store, queue, name, VERSION), store
 
 
 def _print_banner(config: Config, app: LanApp) -> None:

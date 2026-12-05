@@ -101,10 +101,11 @@ def local_ipv4_addresses() -> list:
 class LanApp:
     """处理器与服务内部对象的连接点。"""
 
-    def __init__(self, config, catalog: Catalog, store: SongStore, name: str, version: str) -> None:
+    def __init__(self, config, catalog: Catalog, store: SongStore, queue, name: str, version: str) -> None:
         self.config = config
         self.catalog = catalog
         self.store = store
+        self.queue = queue
         self.name = name
         self.version = version
 
@@ -120,6 +121,7 @@ class LanApp:
             "songs_dir": self.store.songs_dir,
             "songs_cached": len(self.store.cached_names()),
             "downloading": self.store.active(),
+            "queue": self.queue.count(),
         }
 
 
@@ -245,6 +247,9 @@ class LanRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._route("POST")
 
+    def do_DELETE(self) -> None:
+        self._route("DELETE")
+
     def _route(self, method: str) -> None:
         started = time.monotonic()
         self._status = 0
@@ -279,6 +284,20 @@ class LanRequestHandler(BaseHTTPRequestHandler):
             return self._send_json(app.info())
         if method == "POST" and path == "/api/catalog/query":
             return self._catalog_query()
+        if path == "/api/queue":
+            if method == "GET":
+                return self._send_json({"ok": True, "items": app.queue.list()})
+            if method == "POST":
+                return self._queue_add()
+            return self._error(405, "METHOD_NOT_ALLOWED", "请使用 GET 或 POST")
+        if path == "/api/queue/next" and method == "GET":
+            return self._send_json({"ok": True, "item": app.queue.next()})
+        if path.startswith("/api/queue/") and path.endswith("/done") and method == "POST":
+            item_id = path[len("/api/queue/"):-len("/done")]
+            return self._send_json({"ok": True, "removed": app.queue.done(item_id)})
+        if path.startswith("/api/queue/") and method == "DELETE":
+            item_id = path[len("/api/queue/"):]
+            return self._send_json({"ok": True, "removed": app.queue.remove(item_id)})
         if path.startswith("/api/songs/") and "/" not in path[len("/api/songs/"):]:
             name = path[len("/api/songs/"):]
             if method == "GET" and valid_name(name):
@@ -303,6 +322,21 @@ class LanRequestHandler(BaseHTTPRequestHandler):
         except QueryError as error:
             return self._error(400, "BAD_SQL", str(error))
         self._send_json({"ok": True, "columns": columns, "rows": rows})
+
+    def _queue_add(self) -> None:
+        payload = self._read_json_object()
+        if payload is None:
+            return
+        name = str(payload.get("file") or "").strip()
+        if not valid_name(name):
+            return self._error(400, "BAD_FILE_NAME", "文件名不合法")
+        item = self.app.queue.add(
+            name,
+            by=str(payload.get("by") or "").strip(),
+            title=str(payload.get("title") or "").strip(),
+            singer=str(payload.get("singer") or "").strip(),
+        )
+        self._send_json({"ok": True, "item": item}, 201)
 
     def _prepare(self, name: str) -> None:
         if self.command != "POST":

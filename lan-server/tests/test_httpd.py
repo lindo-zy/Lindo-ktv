@@ -12,6 +12,7 @@ import unittest
 from lan_server.catalog import Catalog
 from lan_server.discovery import PROBE, DiscoveryResponder
 from lan_server.httpd import LanApp, LanHttpServer, RangeNotSatisfiable, parse_range
+from lan_server.queue import PlayQueue
 from lan_server.songsource import SongSource
 from lan_server.songstore import STATUS_DOWNLOADING, STATUS_MISSING, STATUS_READY, SongStore
 from helpers import FakeCdn, FakeSource, serve, stop, synthetic_ts
@@ -59,7 +60,8 @@ class HttpApiTest(unittest.TestCase):
             handle.write(self.cached)
         self.server = LanHttpServer(("127.0.0.1", 0), None)
         self.port = self.server.server_address[1]
-        self.server.app = LanApp(types.SimpleNamespace(port=self.port), Catalog(self.db), self.store, "TESTPC", "1.0.0")
+        self.server.app = LanApp(types.SimpleNamespace(port=self.port), Catalog(self.db), self.store,
+                                 PlayQueue(os.path.join(self.dir, "queue.json")), "TESTPC", "1.0.0")
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self.thread.start()
 
