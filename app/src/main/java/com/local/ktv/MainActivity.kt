@@ -9301,6 +9301,90 @@ class MainActivity : AppCompatActivity() {
     /**
      * 显示设置对话框 (旧版 Tab 8, 现已改为弹窗)
      */
+    /** 设置页「存储空间」条目的副标题：直接显示剩余与总量，一眼看出够不够用。 */
+    private fun storageSubtitle(): String {
+        val dir = downloadedSongDirectory()
+        return "剩余 " + formatStorage(dir.usableSpace) + " / 共 " + formatStorage(dir.totalSpace)
+    }
+
+    private fun formatStorage(bytes: Long): String = when {
+        bytes >= 1024L * 1024 * 1024 -> String.format(Locale.ROOT, "%.1f GB", bytes / 1073741824.0)
+        bytes >= 1024L * 1024 -> String.format(Locale.ROOT, "%.0f MB", bytes / 1048576.0)
+        else -> (bytes / 1024).toString() + " KB"
+    }
+
+    /** 设置页「存储空间」：本机剩余、歌曲缓存占用，并可直接清理。 */
+    private fun showStorageSpaceDialog() {
+        val dir = downloadedSongDirectory()
+        val free = dir.usableSpace
+        val total = dir.totalSpace
+        val belowReserve = isBelowReservedStorage()
+        io.execute {
+            val files = dir.listFiles().orEmpty().filter { it.isFile && !it.name.endsWith(".download") }
+            val used = files.sumOf { it.length() }
+            val count = files.size
+            main.post {
+                val message = buildString {
+                    append("本机剩余：").append(formatStorage(free)).append(" / 共 ").append(formatStorage(total))
+                    append("\n歌曲缓存：").append(formatStorage(used)).append("（").append(count).append(" 个文件）")
+                    if (belowReserve) {
+                        append("\n\n已低于预留空间（").append(reserveStorageGb).append(" GB），建议清理")
+                    } else {
+                        append("\n\n空间充足")
+                    }
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("存储空间")
+                    .setMessage(message)
+                    .setPositiveButton("清理缓存") { _, _ -> confirmPurgeCache(count, used) }
+                    .setNegativeButton("关闭", null)
+                    .create()
+                    .showForTv(DialogInterface.BUTTON_POSITIVE)
+            }
+        }
+    }
+
+    private fun confirmPurgeCache(count: Int, used: Long) {
+        AlertDialog.Builder(this)
+            .setTitle("清理歌曲缓存")
+            .setMessage(
+                "删除本机已下载的 " + count + " 个缓存文件（" + formatStorage(used) + "）？\n\n" +
+                    "删除后这些歌下次点播会重新下载或直接串流；当前正在播放的歌曲会保留。",
+            )
+            .setPositiveButton("删除") { _, _ -> purgeAllSongCache() }
+            .setNegativeButton("取消", null)
+            .create()
+            .showForTv(DialogInterface.BUTTON_POSITIVE)
+    }
+
+    /** 删除除当前播放外的全部歌曲缓存，并同步清掉数据库里的下载记录。 */
+    private fun purgeAllSongCache() {
+        val dir = downloadedSongDirectory()
+        val keep = currentSong?.filename
+        io.execute {
+            var deleted = 0
+            var freed = 0L
+            dir.listFiles().orEmpty()
+                .filter { it.isFile && it.name != keep && !it.name.endsWith(".download") }
+                .forEach { file ->
+                    val length = file.length()
+                    cleanupSidecars(file)
+                    if (file.delete()) {
+                        deleted++
+                        freed += length
+                        library.allSongs().filter { it.filename == file.name }.forEach { song ->
+                            song.path = null
+                            runCatching { stateDatabase.removeDownload(song) }
+                        }
+                    }
+                }
+            main.post {
+                toast("已清理 " + deleted + " 个缓存，释放 " + formatStorage(freed))
+                showSettingsPage(requestInitialFocus = false)
+            }
+        }
+    }
+
     private fun showSettingsPage(requestInitialFocus: Boolean = true) {
         currentTabIndex = 8
         showSubPageShell("主页 / 设置")
@@ -9317,6 +9401,7 @@ class MainActivity : AppCompatActivity() {
         val entries = listOf(
             SettingsEntry(R.drawable.ott_ic_wifi_setting, "局域网点歌", lanSettingsSubtitle()) { showSettingsSection(5) },
             SettingsEntry(R.drawable.ott_ic_data_setting, "数据设置", "歌曲下载、歌曲文件相关设置") { showSettingsSection(1) },
+            SettingsEntry(R.drawable.ott_ic_auto_remove_space, "存储空间", storageSubtitle()) { showStorageSpaceDialog() },
             SettingsEntry(R.drawable.ott_ic_play, "播放设置", "播放器、视频窗口相关设置") { showSettingsSection(2) },
             SettingsEntry(R.drawable.ott_ic_sound, "声音设置") { showSoundSettingsDialog() },
         )

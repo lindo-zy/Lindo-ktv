@@ -157,6 +157,17 @@ class KtvPlaybackEngine(context: Context) {
     private var videoHeight = 0
     private var toneStep = 0
 
+    /** Surface 还没就绪时先挂起的待播地址（网络流专用，见 [setVideoUri]）。 */
+    private var pendingUri: Uri? = null
+    private val pendingPrepareRunnable = object : Runnable {
+        override fun run() {
+            val uri = pendingUri ?: return
+            pendingUri = null
+            Log.i(TAG, "pending prepare timeout, prepare anyway")
+            doSetVideoUri(uri)
+        }
+    }
+
     val isPlaying: Boolean get() = runCatching { ijkPlayer?.isPlaying == true }.getOrDefault(false)
     val currentPosition: Int get() = runCatching {
         (ijkPlayer?.currentPosition ?: 0L)
@@ -189,6 +200,13 @@ class KtvPlaybackEngine(context: Context) {
                 if (targetView === view) {
                     Log.i(TAG, "surfaceCreated valid=${holder.surface?.isValid == true}")
                     setOutputHolder(holder)
+                    // 之前在 Surface 就绪前挂起的网络流，现在可以真正 prepare 了
+                    pendingUri?.let { pending ->
+                        pendingUri = null
+                        view.removeCallbacks(pendingPrepareRunnable)
+                        Log.i(TAG, "surface ready, prepare pending $pending")
+                        doSetVideoUri(pending)
+                    }
                 }
             }
 
@@ -208,7 +226,22 @@ class KtvPlaybackEngine(context: Context) {
         prepared = false
         startWhenPrepared = false
         targetView?.setVideoFrameRendered(false)
-        Log.i(TAG, "setVideoUri uri=$uri surface=${targetView?.currentHolder()?.surface?.isValid == true}")
+        val surfaceReady = targetView?.currentHolder()?.surface?.isValid == true
+        Log.i(TAG, "setVideoUri uri=$uri surface=$surfaceReady")
+        // 网络流在 Surface 就绪前 prepareAsync，IJK 会先自建输出、等 surfaceCreated 再 setDisplay 切换；
+        // 低端 ROM 的 hwui 在切换瞬间报 EGL_BAD_ACCESS 直接 abort 整个进程（真机复现）。
+        // 所以先挂起，等 Surface 真正就绪再 prepare；1.2s 兜底防止一直等不到 Surface。
+        if (!surfaceReady && !uri.scheme.equals("file", true)) {
+            pendingUri = uri
+            targetView?.removeCallbacks(pendingPrepareRunnable)
+            targetView?.postDelayed(pendingPrepareRunnable, 1200L)
+            return
+        }
+        pendingUri = null
+        doSetVideoUri(uri)
+    }
+
+    private fun doSetVideoUri(uri: Uri) {
         val ijk = ensureIjkPlayer()
         if (ijk != null) {
             val firstAttempt = runCatching { prepareIjkPlayer(ijk, uri) }
@@ -271,6 +304,8 @@ class KtvPlaybackEngine(context: Context) {
     fun stop() {
         startWhenPrepared = false
         prepared = false
+        pendingUri = null
+        targetView?.removeCallbacks(pendingPrepareRunnable)
         targetView?.setVideoFrameRendered(false)
         runCatching { ijkPlayer?.stop() }
     }
