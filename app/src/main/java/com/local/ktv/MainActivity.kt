@@ -10503,7 +10503,16 @@ class MainActivity : AppCompatActivity() {
         }
         if (visibleSongs.isEmpty()) {
             modernSongAdapter = null
-            list.adapter = tvAdapter().apply { add("暂无歌曲") }
+            // 空态区分原因：电脑端未连接 / 搜索无结果 / 真的没有歌曲，文案统一在这里给。
+            val localOnlyModes = setOf("local", "ordered", "sang", "downloads", "favorites")
+            val emptyText = when {
+                browseMode !in localOnlyModes && !library.catalog.isAvailable() ->
+                    "未连接到电脑端曲库，请检查网络或到「设置」里重新连接"
+                activeSearchQuery.isNotBlank() ->
+                    "没有找到与「$activeSearchQuery」相关的歌曲"
+                else -> "暂无歌曲"
+            }
+            list.adapter = tvAdapter().apply { add(emptyText) }
             return
         }
         list.dividerHeight = 0

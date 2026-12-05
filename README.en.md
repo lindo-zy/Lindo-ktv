@@ -33,10 +33,13 @@
 
 ## Downloads And Data
 
-> **Branch note (`feature/lan-song-server`, v1.6.4)**: on this branch the song catalog (`muse.db`, about 710k songs) lives only on the
+> **Branch note (`feature/lan-song-server`, v1.6.7)**: on this branch the song catalog (`muse.db`, about 710k songs) lives only on the
 > PC-side service `lan-server` (Python standard library) and the TV app is a thin client that queries it over HTTP. Song files are taken
-> from a USB drive → a LAN SMB share (built-in SMB client) → the PC service, in that order. The English page below still describes the
-> `master` branch (official Muse catalog sync); see `docs/lan-mode.md` and `docs/lan-mode-handoff.md` (Chinese) for the LAN mode.
+> from a USB drive → a LAN SMB share (built-in SMB client) → the PC service, in that order. Files on the USB drive / SMB share named
+> "Singer+Title" are also indexed for **add-to-library**: they appear in the Local page and can be ordered directly (pulled through the
+> loopback proxy and played as-is). The app performs **no decryption** — songs are decrypted on the PC side and delivered as playable
+> mp4/ts. The English page below still describes the `master` branch (official Muse catalog sync); see `docs/lan-mode.md` and
+> `docs/lan-mode-handoff.md` (Chinese) for the LAN mode.
 
 - Background downloads with progress, resume support, and automatic retry.
 - Automatic cleanup and retry after download or decryption failures.
