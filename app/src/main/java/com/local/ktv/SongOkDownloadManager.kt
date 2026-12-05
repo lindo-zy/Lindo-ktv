@@ -48,7 +48,7 @@ object SongOkDownloadManager {
     @JvmStatic
     fun getLocalFile(song: Song): File {
         val fileName = song.filename?.takeIf(String::isNotEmpty) ?: "${song.id}.ts"
-        return File("${MuseDatabase.VIDEO_ROOT}/${MuseDatabase.CLOUD_SONG_DIR}", fileName)
+        return File("${SongCatalog.VIDEO_ROOT}/${SongCatalog.CLOUD_SONG_DIR}", fileName)
     }
 
     @JvmStatic
@@ -183,7 +183,20 @@ object SongOkDownloadManager {
             cause is java.io.InterruptedIOException
     }
 
+    /**
+     * 外部地址来源（局域网点歌）。返回非空地址时直接使用，不再走歌曲源取址 ——
+     * 歌曲由电脑端下载并校验，电视端只负责从电脑拉取（地址稳定，重试时不需要重新取址）。
+     */
+    fun interface UrlProvider {
+        fun downloadUrl(song: Song, forceRefresh: Boolean): String?
+    }
+
+    @JvmStatic
+    @Volatile
+    var urlProvider: UrlProvider? = null
+
     private fun buildDownloadUrl(song: Song, forceRefresh: Boolean = false): String {
+        urlProvider?.downloadUrl(song, forceRefresh)?.let { return it }
         // 广告过滤已按需求全部移除: 缓存地址与取址结果原样使用, 不再校验域名/文件名。
         val musicNoFromFile = song.filename?.removeSuffix(".ts")?.removeSuffix(".ls")?.takeIf { it.isNotBlank() }
         val musicNo = musicNoFromFile ?: song.id
@@ -312,18 +325,7 @@ object SongOkDownloadManager {
                 retryOrFail(song, callback, attempt, "file too small: $size", "下载文件异常，已自动清理")
                 return
             }
-            if (TsDecryptor.isEncrypted(downloadedFile)) {
-                val decrypted = File(downloadedFile.parentFile, "${downloadedFile.name}.decrypted")
-                decrypted.delete()
-                val decryptedOk = TsDecryptor.decryptFile(downloadedFile, decrypted)
-                val replaced = decryptedOk && downloadedFile.delete() && decrypted.renameTo(downloadedFile)
-                if (!replaced) {
-                    clearBrokenDownload(task, target)
-                    retryOrFail(song, callback, attempt, "decrypt failed", "歌曲解密失败，异常文件已删除")
-                    return
-                }
-                downloadedFile = task.file ?: partial
-            }
+            // 解密统一由后端（电脑端 lan-server）完成，App 端拿到的就是可直接播放的 mp4/ts，不再做任何解密。
             val inspection = SongFileValidator.inspect(
                 downloadedFile,
                 SongFileValidator.requiresTransportStream(target),

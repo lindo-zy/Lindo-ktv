@@ -11,8 +11,8 @@ android {
         applicationId "com.local.ktv"
         minSdk 19
         targetSdk 25
-        versionCode 46
-        versionName "1.6.3"
+        versionCode 61
+        versionName "1.6.18"
         ndk {
             // 双 ABI 打包:兼容 64 位(Exynos 1580 等 arm64-v8a)与 32 位设备(极米 Play 超越版
             // 的 Amlogic 950X2/S905X2 采用 32 位 Android 用户态,必须包含 armeabi-v7a,否则
@@ -20,8 +20,7 @@ android {
             // Package each ABI's complete IJK set; never mix individual SOs across the two sets.
             abiFilters "armeabi-v7a", "arm64-v8a"
         }
-        // 曲库已改为官方 Muse 同步(database_publish 不再发布到 Gitee),
-        // 不再需要 GITEE_DATABASE_* 构建参数。
+        // 曲库（muse.db，约 1GB）只部署在电脑端（lan-server），App 不再打包、下载或安装任何曲库文件。
 
         // ⚠️ Android 4.4 (API 19) 必需:交给 support library(androidx.vectordrawable)在低版本
         // 运行时把 <vector> 物化成 VectorDrawableCompat,而不是由 AGP 在打包时把它们光栅化成
@@ -87,6 +86,18 @@ android {
         buildConfig = true
     }
 
+    // JVM 单元测试里被测代码偶尔会碰到 android.* 的桩（例如 Uri.encode），返回默认值而不是抛异常。
+    testOptions {
+        unitTests.returnDefaultValues = true
+        // 本地联调：把真实电脑端服务的地址透传给 RealLanServerTest（./gradlew … -Dktv.lan.server=http://ip:port）。
+        unitTests.all { test ->
+            test.systemProperty 'ktv.lan.server', System.getProperty('ktv.lan.server')
+            // 内建 SMB 客户端联调：测试服务器地址与日志目录透传给 SmbClientTest（./gradlew … -Dktv.smb.test=127.0.0.1 -Dktv.smb.logs=<目录>）。
+            test.systemProperty 'ktv.smb.test', System.getProperty('ktv.smb.test')
+            test.systemProperty 'ktv.smb.logs', System.getProperty('ktv.smb.logs')
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -114,6 +125,10 @@ dependencies {
     implementation "androidx.appcompat:appcompat:1.6.1"
     implementation "com.google.zxing:core:3.5.3"
     implementation "com.liulishuo.okdownload:okdownload:1.0.7"
+    // 本地歌曲索引：中文转拼音（全拼 + 首字母），纯 Java，兼容 minSdk 19。
+    implementation "com.belerweb:pinyin4j:2.5.1"
     testImplementation "junit:junit:4.13.2"
+    // Android 运行时自带 org.json；JVM 单元测试里需要显式提供。
+    testImplementation "org.json:json:20231013"
 
 }

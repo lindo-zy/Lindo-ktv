@@ -219,7 +219,7 @@ $BT/apksigner verify 目标名.apk
 
 ## 三、关键实现约束（避免踩坑）
 
-- **⚠️ 低版本设备闪退（API 守卫）**：`minSdk 21`，但**实际客户里有 Android 5.1.1 的机器**
+- **⚠️ 低版本设备闪退（API 守卫）**：`minSdk 21`（`feature/lan-song-server` 分支是 **19**，守卫范围更大），但**实际客户里有 Android 5.1.1 的机器**
   （极米 H1S / MStar 6A928 / GMUI2.0）。以下三类写法会让 app 在 API 22 上**一打开就闪退**，
   必须避免：
   1. **把高版本 API 的类写在 `Activity`/`Fragment`/`object` 的字段初始化器里** ——
@@ -363,8 +363,8 @@ $BT/apksigner verify 目标名.apk
   不能用无参 `createSocket()` —— 后者拿到的 `SSLSocket` **不带主机名**，
   会被 SNI 与证书主机名校验影响（共享 CDN / 反代多证书时直接握手失败）。
   这样既保住显式连接超时，又补上 SNI。
-- **曲库**：只走官方 Muse 同步（`MuseDbSync`），不再依赖代码仓库数据库文件
-- **曲库同步时效**：默认 **30 天**（`DatabaseBootstrapper.SYNC_TTL_DAYS`）。未到期启动**不联网**、直接用本地曲库；到期后才查询服务器版本，有更新才下载。时效起点记录在 `db_sync_at.txt`，由 `DatabaseBootstrapper.markSynced()` 写入（下载成功或校验为最新时）。设置页「曲库 → 更新」为手动强制检查（绕过时效，仅在服务器版本更新时下载）
+- **曲库**（仅 `master` 适用；`feature/lan-song-server` 分支已改为曲库只在电脑端，见第四节）：只走官方 Muse 同步（`MuseDbSync`），不再依赖代码仓库数据库文件
+- **曲库同步时效**（仅 `master` 适用，本分支已删除 `DatabaseBootstrapper`）：默认 **30 天**（`DatabaseBootstrapper.SYNC_TTL_DAYS`）。未到期启动**不联网**、直接用本地曲库；到期后才查询服务器版本，有更新才下载。时效起点记录在 `db_sync_at.txt`，由 `DatabaseBootstrapper.markSynced()` 写入（下载成功或校验为最新时）。设置页「曲库 → 更新」为手动强制检查（绕过时效，仅在服务器版本更新时下载）
 - **麦克风**：`MicActivator` 常驻占用输入通道（TV/投影需占用后才有演唱声音输出），外接设备热插拔会自动重建
 - **设备 MAC**：统一由 `DeviceMac` 解析**当前在用网卡**的硬件地址（12 位小写十六进制）。优先
   `wlan*`/`eth*`/`en*`，忽略虚拟/蜂窝/VPN 接口；Android 6 起 `WifiInfo.getMacAddress()` 恒为
@@ -547,3 +547,35 @@ $BT/apksigner verify 目标名.apk
   实测内容高度，超出预算就把频段区减掉，再调 `fitDialogToScreen`），这样收缩的永远是频段区
   而不是文字；频段区下限 dp(96)，再放不下才滚动。大字体(系统字体缩放)同理自动兜住
 - **仓库可见性**：Gitea 仓库保持 **public**（若后续把 App 更新/热更新端点迁到 Gitea，非 public 会导致 403）
+
+## 四、局域网点歌分支（`feature/lan-song-server`）的约定
+
+> 适用分支：`feature/lan-song-server`（1.6.4 起）。`master` 仍是「官方 Muse 同步 + 本地 SQLite」的老结构。
+> 设计与接口见 `docs/lan-mode.md`；进度、剩余工作、本机验证步骤见 `docs/lan-mode-handoff.md`。
+
+- **曲库只在电脑端**：`muse.db`（约 71 万首、约 1GB）由 `lan-server` 以只读方式打开，App 不打包、不同步、不保存任何曲库数据库
+  （`MuseDatabase` / `MuseDbSync` / `DatabaseBootstrapper` 已删除，第三节的「曲库」「曲库同步时效」两条在本分支不适用）。
+  App 里所有曲库查询走 `SongCatalog`：拼好 SQL 后 `POST /api/catalog/query`，结果缓存 60 秒、失败熔断 4 秒。
+  `muse.db` 已在 `.gitignore` 里，但 `ktv-dl/` 没有被忽略 —— **不要 `git add -A`**。
+- **主线程不联网**：`SongCatalog` 在主线程上只读缓存；`prepare`、轮询、SMB 连接与扫描一律在后台线程
+  （`io`、`ktv-lan`、`ktv-smb-source`、本地 HTTP 服务的线程池）。
+- **歌曲来源的查找顺序固定**：本机缓存 → U 盘（原地播放，不复制）→ 局域网共享（SMB，电视直连）→ 电脑端服务。
+  由 `SongSources.downloadUrl()` 与 `MainActivity.fetchSong()` 决定；改顺序时 `addToQueue` 里三种来源的提示文案要一起改。
+- **只删 App 自己歌曲目录里的文件**（`MainActivity.isManagedSongFile`）。U 盘上的歌永远不动；
+  「清理缓存」类改动先确认会删哪些目录（见第三节「本地歌曲缓存」事故）。
+- **内建 SMB 客户端**（`SmbClient` / `SmbCrypto`）只读、零依赖：SMB 2.0.2 / 2.1 / 3.0 / 3.0.2，NTLMv2；填了账号就一律签名并校验应答；
+  所有请求在同一把锁后面串行、一次最多读 63KB，断线后下一次调用自动重连。不支持 SMB1、3.1.1 和强制加密传输的服务器。
+  **改协议必须同时改** `app/src/test/smb/smb_test_server.py` 与 `SmbClientTest` —— 签名是否正确由 impacket 独立校验，不是自己验自己。
+- **共享歌曲经本机回环代理下载**：`SmbStreamProxy` 只监听 `127.0.0.1:18790`（被占就顺延），地址里带保存在设置里的随机口令，
+  所以同一首歌的下载地址跨重启不变、能断点续传；下载与播放仍走原有的 `SongOkDownloadManager` 链路和文件校验。
+- **任何来源的播放地址都要过 `AdVideoFilter.isTrustedSongUrl`**（第三节），包括电脑端给出的 `/files/…`。
+- **带输入框的弹窗有两个坑**：① `TvFocusStyler.install` 会把控件设成「触摸不可获焦」，输入框不能走它
+  （`installTree` 已跳过 `EditText`，触屏点第二个输入框时焦点才会过去）；② `fitDialogToScreen` 给窗口的高度只算
+  「内容 + 边距」，**带标题和按钮、且内容不需要滚动时，窗口会把容器下面一截裁掉**，容器自己又认为全都看得见、不会滚动 ——
+  要在第一次布局完成后量出被裁掉的高度把窗口补足（参考 `showSmbConfigDialog`）。
+- **`minSdk` 是 19**（上游是 21）：第三节「低版本设备闪退」的 API 守卫同样适用，范围更大（API 19 ~ 22）。
+- **测试**：`./gradlew :app:testDebugUnitTest -Dktv.lan.server=http://127.0.0.1:18787 -Dktv.smb.test=127.0.0.1 -Dktv.smb.logs=<目录>`
+  对着真实电脑端服务和 SMB 测试服务器跑全量 80 项；不给这两个参数时相应测试自动跳过。
+  电脑端：`cd lan-server && python -B -m unittest discover -s tests`（73 项）。完整步骤见交接文档第 3 节。
+- **尽早提交**：新文件写完就 `git add`，一个阶段做完就本地提交。2026-12-05 这个分支未提交的新文件曾被会话之外的操作
+  从工作区删掉，靠会话记录逐条重放才恢复。

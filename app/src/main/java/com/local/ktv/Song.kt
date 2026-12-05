@@ -12,6 +12,13 @@ class Song {
     @JvmField var pinyin: String? = null
     @JvmField var album: String? = null
     @JvmField var path: String? = null
+
+    /**
+     * 共享（SMB）里的歌曲：共享内相对路径（`目录/文件名`）。非 null 表示这首歌只存在于共享上、
+     * 本机还没有文件；点歌时经回环代理下载到本机再播。U 盘 / 本机歌曲这个字段为 null。
+     */
+    @JvmField var smbPath: String? = null
+
     @JvmField var downloadUrl: String? = null
     @JvmField var videoUrl: String? = null
     @JvmField var originalUrl: String? = null
@@ -44,6 +51,7 @@ class Song {
         put("pinyin", pinyin)
         put("album", album)
         put("path", path)
+        smbPath?.let { put("smbPath", it) }
         put("downloadUrl", downloadUrl)
         put("videoUrl", videoUrl)
         put("originalUrl", originalUrl)
@@ -114,6 +122,45 @@ class Song {
             lyricPath = existingSidecar(path, ".lrc", ".ass", ".srt")
         }
 
+        /**
+         * 共享（SMB）上的歌曲：本机没有文件，只有共享内路径。
+         * 文件名按「歌手+歌名 / 歌手-歌名」解析（与 U 盘加歌同一套规则）；
+         * 点歌时经回环代理拉到本机再播。编号命名的文件走曲库取歌，不在这里生成。
+         */
+        @JvmStatic
+        fun smb(remotePath: String, name: String): Song = Song().apply {
+            val base = stripExt(name)
+            val parsed = parseName(base)
+            id = "smb:$remotePath"
+            this.smbPath = remotePath
+            path = null
+            title = parsed.first
+            singer = parsed.second
+            val context = "$remotePath $base"
+            category = inferCategory(context)
+            language = inferLanguage(context)
+            pinyin = initials("$title $singer")
+            filename = name
+            album = ""
+        }
+
+        /**
+         * 电脑端点歌队列里的一项：只保证有文件名，标题/歌手可能为空。
+         * 播放时由 streamUrlFor 决定走共享代理还是电脑端 /files。
+         */
+        @JvmStatic
+        fun fromQueueItem(file: String, title: String, singer: String): Song = Song().apply {
+            val base = stripExt(file)
+            val parsed = parseName(base)
+            filename = file
+            this.title = title.ifEmpty { parsed.first }
+            this.singer = singer.ifEmpty { parsed.second }
+            category = "本地"
+            pinyin = initials("${this.title} ${this.singer}")
+            path = null
+            album = ""
+        }
+
         @JvmStatic
         fun remote(json: JSONObject): Song = Song().apply {
             id = json.optString("id", json.optString("url"))
@@ -141,7 +188,10 @@ class Song {
             language = json.optString("language", "国语")
             pinyin = json.optString("pinyin", initials(title.orEmpty()))
             album = json.optString("album", "")
-            path = json.optString("path", "")
+            // 必须按可空读：JSON 里的 null 若用 optString 会变成字符串 "null"，
+            // 导致 stableId 退化成 "null"，收藏多首时会互相判定为同一首。
+            path = json.optNullableString("path")
+            smbPath = json.optNullableString("smbPath")
             downloadUrl = json.optString("downloadUrl", json.optString("url", ""))
             videoUrl = json.optString("videoUrl", downloadUrl.orEmpty())
             originalUrl = json.optString("originalUrl", "")
@@ -180,35 +230,23 @@ class Song {
         private fun parseName(value: String): Pair<String, String> {
             var clean = value.replace(Regex("\\s+"), " ").trim()
             clean = clean.replace(Regex("^[0-9]+[.、_\\- ]+"), "").trim()
-            // 「歌手+歌名」是 KTV 曲库最常见的命名之一（本项目 U 盘曲库即为此格式）。
-            // 必须先于 "-" 判断：歌手名本身常含连字符（A-Lin+回家），若先按 "-" 切
-            // 会得到 "A" / "Lin+回家" 这种错误结果。以 "+" 为分隔符时约定 singer 在前。
-            for (plus in listOf("+", "＋")) {
-                val index = clean.indexOf(plus)
-                if (index <= 0 || index >= clean.length - plus.length) continue
-                val first = clean.substring(0, index).trim()
-                val second = clean.substring(index + plus.length).trim()
-                if (first.isEmpty() || second.isEmpty()) continue
-                return second to first
+            // 倒着判断：取**最后一个**分隔符（'+' / '-' 等），它后面是歌名、前面是歌手。
+            // 这样歌手名里的 '-'（如 A-Lin）不会被误切：「A-Lin-回家」从后切出 歌手=A-Lin、歌名=回家。
+            var splitAt = -1
+            var sepLen = 1
+            for (sep in listOf("-", "－", "—", "–", "_", "+", "＋")) {
+                val idx = clean.lastIndexOf(sep)
+                if (idx > splitAt && idx < clean.length - sep.length) {
+                    splitAt = idx
+                    sepLen = sep.length
+                }
             }
-            for (separator in listOf(" - ", "-", "_", "－", "—", "–")) {
-                val index = clean.indexOf(separator)
-                if (index <= 0 || index >= clean.length - separator.length) continue
-                val first = clean.substring(0, index).trim()
-                val second = clean.substring(index + separator.length).trim()
-                if (first.isEmpty() || second.isEmpty()) continue
-                if (looksLikeSinger(first, second)) return second to first
-                if (looksLikeSinger(second, first)) return first to second
-                return if (first.length <= second.length) first to second else second to first
+            if (splitAt > 0 && splitAt < clean.length - sepLen) {
+                val singer = clean.substring(0, splitAt).trim()
+                val title = clean.substring(splitAt + sepLen).trim()
+                if (singer.isNotEmpty() && title.isNotEmpty()) return title to singer
             }
             return (clean.ifEmpty { "未命名歌曲" }) to "本地歌曲"
-        }
-
-        private fun looksLikeSinger(singer: String, title: String): Boolean {
-            val value = singer.lowercase()
-            if (containsAny(value, "群星", "合唱", "乐队", "组合")) return true
-            if (containsAny(value, "mv", "伴奏", "karaoke")) return false
-            return singer.length <= 8 && title.length >= 2
         }
 
         private fun inferLanguage(context: String): String {

@@ -14,10 +14,14 @@ class SongLibrary {
     @Volatile private var localScan = LocalScan(emptyList(), emptyList())
     private val remoteSongs = mutableListOf<Song>()
 
+    /** 共享（SMB）加歌的来源：扫描完成后提供按「歌手+歌名」命名的歌曲。 */
+    @Volatile var smbSongsProvider: (() -> List<Song>)? = null
+
     /** 上次扫描时各外置卷的识别结果（诊断用，展示在「存储信息」里）。 */
     val volumeReport: List<String> get() = localScan.volumeReport
 
-    @JvmField val muse = MuseDatabase()
+    /** 曲库查询：只走局域网里电脑端的点歌服务（见 [SongCatalog]）。 */
+    @JvmField val catalog = SongCatalog()
 
     fun ensureDirs() {
         rootDir.mkdirs()
@@ -82,7 +86,7 @@ class SongLibrary {
         return indexFile.exists() && indexFile.delete()
     }
 
-    fun allSongs(): List<Song> = localScan.songs + remoteSongs
+    fun allSongs(): List<Song> = localScan.songs + (smbSongsProvider?.invoke() ?: emptyList()) + remoteSongs
 
     fun categories(): List<String> = linkedSetOf("全部").apply {
         allSongs().forEach { add(it.category?.takeIf(String::isNotEmpty) ?: "其他") }
@@ -98,7 +102,7 @@ class SongLibrary {
 
     fun targetFor(song: Song): File {
         val clean = "${song.singer}-${song.title}".replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        val raw = song.downloadUrl.orEmpty()
+        val raw = song.downloadUrl?.takeIf { it.isNotEmpty() } ?: song.smbPath.orEmpty()
         val dot = raw.lastIndexOf('.')
         val query = raw.indexOf('?', dot.coerceAtLeast(0))
         val candidate = if (dot >= 0) raw.substring(dot, if (query > dot) query else raw.length) else ".mp4"

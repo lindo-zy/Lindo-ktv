@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 键盘按键背景：按下(青绿) / 遥控器焦点(紫高亮) / 默认透明 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true" android:drawable="@drawable/bg_key_char_pressed" />
+    <item android:state_focused="true" android:drawable="@drawable/bg_key_char_focused" />
+    <item android:drawable="@android:color/transparent" />
+</selector>

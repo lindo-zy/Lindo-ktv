@@ -38,7 +38,7 @@
     <application
         android:name=".KtvApplication"
         android:allowBackup="true"
-        android:banner="@drawable/banner"
+        android:banner="@drawable/ic_launcher_banner"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"

@@ -1,0 +1,6 @@
+# 本机数据：歌曲仓库、随机生成的设备身份、个人配置
+data/
+config.json
+
+__pycache__/
+*.pyc
