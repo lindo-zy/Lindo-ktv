@@ -32,12 +32,21 @@ DOWNLOAD_TIMEOUT_S = 30.0
 DOWNLOAD_USER_AGENT = "okhttp/3.12.13"
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+# 共享目录里的歌是「歌手+歌名.mp4」这类中文名，不能再用纯 ASCII 白名单；
+# 改成黑名单：只拦路径分隔符、Windows 非法字符、控制字符与路径穿越。
+_INVALID_NAME_CHARS = set('/\\:*?"<>|')
 _TEMP_SUFFIXES = (".download", ".decrypted")
 
 
 def valid_name(name: str) -> bool:
-    """文件名就是曲库里的 songs.filename；只允许带扩展名的安全单段名字，杜绝路径穿越。"""
-    if not _NAME_RE.match(name or "") or ".." in name:
+    """文件名是曲库 ``songs.filename`` 或共享里的「歌手+歌名.mp4」。
+
+    只接受单段名字：不含路径分隔符、不以点开头、不含 ``..``，杜绝路径穿越；
+    其余字符（中文、``+``、空格等）放行，否则 SMB 歌曲既点不了歌也进不了歌单。
+    """
+    if not name or len(name) > 200 or ".." in name or name.startswith("."):
+        return False
+    if any(ch in _INVALID_NAME_CHARS or ord(ch) < 0x20 for ch in name):
         return False
     return 1 <= len(os.path.splitext(name)[1]) <= 8
 

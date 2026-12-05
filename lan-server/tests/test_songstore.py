@@ -157,11 +157,14 @@ class SongStoreTest(unittest.TestCase):
 
     def test_invalid_names_are_rejected(self) -> None:
         store = self._store()
-        for name in ("../x.ts", "a/b.ts", "", ".hidden", "x".ljust(200, "x"), "dir", "bad name.ts"):
+        for name in ("../x.ts", "a/b.ts", "", ".hidden", "x".ljust(200, "x"), "dir", "a|b.ts"):
             with self.assertRaises(ValueError, msg=name):
                 store.prepare(name)
         self.assertTrue(valid_name("4100007.ts"))
         self.assertTrue(valid_name("a_b-1.mp3"))
+        # 共享目录里的中文名与空格要能点歌（伍佰 & China Blue+泪桥.mp4 这类真实文件）
+        self.assertTrue(valid_name("伍佰 & China Blue+泪桥.mp4"))
+        self.assertTrue(valid_name("bad name.ts"))
 
     def test_prepare_reports_progress_then_ready(self) -> None:
         self.files["/songs/6001.ts"] = FULL_SONG

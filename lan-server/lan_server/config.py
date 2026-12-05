@@ -44,6 +44,14 @@ class Config:
     device_mac: str = ""
     device_sn: str = DEFAULT_SN
     queue_path: Path = Path("data/queue.json")
+    playlists_path: Path = Path("data/playlists.json")
+    # 内置 SMB 共享：电视端已有 SMB 取歌能力，共享「歌曲目录」后下载好的歌可直接被扫描到
+    smb_enabled: bool = True
+    smb_port: int = 14450
+    smb_share: str = "SONGS"
+    smb_root: Optional[Path] = None
+    smb_user: str = ""
+    smb_password: str = ""
 
 
 def _read_json_config() -> dict:
@@ -107,12 +115,19 @@ def load_config(argv: Optional[List[str]] = None) -> Config:
     parser.add_argument("--songs", help="歌曲仓库目录（默认：lan-server/data/songs）")
     parser.add_argument("--port", type=int, help="HTTP 与 UDP 端口（默认 8787）")
     parser.add_argument("--no-strict-url", action="store_true", help="不校验歌曲源返回的地址（默认拒绝广告域名和文件名不符的地址）")
+    parser.add_argument("--smb-port", type=int, help="内置 SMB 共享端口（默认 14450；445 需管理员且常被系统 SMB 占用）")
+    parser.add_argument("--smb-root", help="SMB 共享目录（默认与 --songs 相同，即已下载的歌曲目录）")
+    parser.add_argument("--no-smb", action="store_true", help="不启动内置 SMB 共享")
     args = parser.parse_args(argv)
 
     db_value = _first(args.db, os.environ.get("KTV_LAN_DB"), raw.get("db"))
     songs_value = _first(args.songs, os.environ.get("KTV_LAN_SONGS_DIR"), raw.get("songs_dir"), DEFAULT_SONGS_DIR)
     port_value = _first(args.port, os.environ.get("KTV_LAN_PORT"), raw.get("port"))
     strict = bool(raw.get("strict_url_check", True)) and not args.no_strict_url
+    smb_port_value = _first(args.smb_port, os.environ.get("KTV_LAN_SMB_PORT"), raw.get("smb_port"))
+    smb_root_value = _first(args.smb_root, os.environ.get("KTV_LAN_SMB_ROOT"), raw.get("smb_root"))
+    smb_raw = str(raw.get("smb_enabled", os.environ.get("KTV_LAN_SMB", "1"))).strip().lower()
+    smb_enabled = not args.no_smb and smb_raw not in ("0", "false", "no", "off")
 
     data_dir = SERVER_ROOT / "data"
     mac, sn = _load_device_identity(
@@ -136,6 +151,13 @@ def load_config(argv: Optional[List[str]] = None) -> Config:
         device_mac=mac,
         device_sn=sn,
         queue_path=data_dir / "queue.json",
+        playlists_path=data_dir / "playlists.json",
+        smb_enabled=smb_enabled,
+        smb_port=int(smb_port_value) if smb_port_value else 14450,
+        smb_share=str(_first(raw.get("smb_share"), "SONGS") or "SONGS"),
+        smb_root=_resolve_path(smb_root_value) if smb_root_value else None,
+        smb_user=str(raw.get("smb_user") or "").strip(),
+        smb_password=str(raw.get("smb_password") or ""),
     )
     if not 1 <= config.port <= 65535:
         raise SystemExit("端口必须在 1~65535 之间")

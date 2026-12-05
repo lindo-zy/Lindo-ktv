@@ -84,6 +84,18 @@ class PlayQueue:
     def remove(self, item_id: str) -> bool:
         return self.done(item_id)
 
+    def top(self, item_id: str) -> bool:
+        """置顶：挪到队头。返回是否真的移动了（已在队头或不存在时为 False）。"""
+        with self._lock:
+            index = next(
+                (i for i, item in enumerate(self._items) if item.get("id") == item_id), -1
+            )
+            if index <= 0:
+                return False
+            self._items.insert(0, self._items.pop(index))
+            self._save()
+            return True
+
     def clear(self) -> None:
         with self._lock:
             self._items = []
