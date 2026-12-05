@@ -8290,7 +8290,9 @@ class MainActivity : AppCompatActivity() {
                 btn.setTextSize(15f)
                 btn.setTextColor(Color.rgb(241, 241, 241))
                 btn.setGravity(Gravity.CENTER)
-                btn.setBackgroundColor(Color.TRANSPARENT)
+                // 遥控器焦点态要有可见高亮：selector = pressed(青绿) / focused(紫高亮) / 默认透明。
+                btn.setBackgroundResource(R.drawable.bg_key_char_selector)
+                btn.isFocusable = true
                 val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
                 lp.leftMargin = 2
                 lp.rightMargin = 2
@@ -8302,13 +8304,6 @@ class MainActivity : AppCompatActivity() {
                         "ABC" -> renderKeyboard("abc")
                         else -> appendToSearch(key)
                     }
-                }
-                btn.setOnTouchListener { _, event ->
-                    when (event.action) {
-                        MotionEvent.ACTION_DOWN -> btn.setBackgroundResource(R.drawable.bg_key_char_pressed)
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> btn.setBackgroundColor(Color.TRANSPARENT)
-                    }
-                    false
                 }
                 rowLayout.addView(btn)
             }
