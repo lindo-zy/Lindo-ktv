@@ -211,20 +211,15 @@ class Song {
         private fun parseName(value: String): Pair<String, String> {
             var clean = value.replace(Regex("\\s+"), " ").trim()
             clean = clean.replace(Regex("^[0-9]+[.、_\\- ]+"), "").trim()
-            // 命名规范：**歌手在前、歌名在后**，分隔符 '+' 或 '-'。
-            // 先认 '+'：歌手名常本身含 '-'（如 A-Lin），若先按 '-' 切会切成 "A" / "Lin+回家"。
-            val plus = clean.indexOfFirst { it == '+' || it == '＋' }
+            // 倒着判断：取**最后一个**分隔符（'+' / '-' 等），它后面是歌名、前面是歌手。
+            // 这样歌手名里的 '-'（如 A-Lin）不会被误切：「A-Lin-回家」从后切出 歌手=A-Lin、歌名=回家。
             var splitAt = -1
             var sepLen = 1
-            if (plus > 0 && plus < clean.length - 1) {
-                splitAt = plus
-            } else {
-                val minus = listOf("-", "－", "—", "–", "_")
-                    .mapNotNull { s -> clean.indexOf(s).takeIf { it > 0 }?.let { it to s.length } }
-                    .minByOrNull { it.first }
-                if (minus != null && minus.first < clean.length - minus.second) {
-                    splitAt = minus.first
-                    sepLen = minus.second
+            for (sep in listOf("-", "－", "—", "–", "_", "+", "＋")) {
+                val idx = clean.lastIndexOf(sep)
+                if (idx > splitAt && idx < clean.length - sep.length) {
+                    splitAt = idx
+                    sepLen = sep.length
                 }
             }
             if (splitAt > 0 && splitAt < clean.length - sepLen) {

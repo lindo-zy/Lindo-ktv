@@ -9754,17 +9754,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 共享状态变化（扫描进度 / 成功 / 失败）：设置页原位刷新副标题；用户刚操作过时把结果提示出来。 */
+    /** 上次写入索引的扫描批次（用 lastScanMillis 去重，避免重复 onStateChanged 反复写库）。 */
+    private var smbIndexedScan = 0L
+
     private fun onSmbStateChanged() {
         if (isFinishing || isDestroyed) return
         val smb = songSources.smb
+        // 扫描成功就写入本地拼音索引——启动自动扫描时 smbAnnounceResult 不一定是 true，不能挂在它下面。
+        if (smb.state == SmbSongSource.State.READY && smb.lastScanMillis != 0L && smb.lastScanMillis != smbIndexedScan) {
+            smbIndexedScan = smb.lastScanMillis
+            runCatching { LocalSongIndex.get(this).replaceSource(LocalSongIndex.SOURCE_SMB, smb.songs()) }
+        }
         if (smbAnnounceResult && smb.state != SmbSongSource.State.CONNECTING && smb.state != SmbSongSource.State.SCANNING) {
             smbAnnounceResult = false
             when (smb.state) {
                 SmbSongSource.State.READY -> {
-                    val singable = smb.songs().size
-                    // 共享歌曲写入本地拼音索引（SMB 来源），与 U 盘合并成同一份搜索库。
-                    runCatching { LocalSongIndex.get(this).replaceSource(LocalSongIndex.SOURCE_SMB, smb.songs()) }
-                    toast("共享扫描完成：新增 $singable 首可直接点唱")
+                    toast("共享扫描完成：新增 ${smb.songs().size} 首可直接点唱")
                     // 扫描在后台完成：若用户正停在「U盘/本地」页，立刻刷新让共享加进来的歌出现。
                     if (currentPage == "U盘") filterSongs("本地", "")
                 }
@@ -10563,10 +10568,10 @@ class MainActivity : AppCompatActivity() {
             // 空态区分原因：电脑端未连接 / 搜索无结果 / 真的没有歌曲，文案统一在这里给。
             val localOnlyModes = setOf("local", "ordered", "sang", "downloads", "favorites")
             val emptyText = when {
-                browseMode !in localOnlyModes && !library.catalog.isAvailable() ->
-                    "未连接到电脑端曲库，请检查网络或到「设置」里重新连接"
                 activeSearchQuery.isNotBlank() ->
                     "没有找到与「$activeSearchQuery」相关的歌曲"
+                browseMode !in localOnlyModes && !library.catalog.isAvailable() ->
+                    "未连接到电脑端曲库，请检查网络或到「设置」里重新连接"
                 else -> "暂无歌曲"
             }
             list.adapter = tvAdapter().apply { add(emptyText) }

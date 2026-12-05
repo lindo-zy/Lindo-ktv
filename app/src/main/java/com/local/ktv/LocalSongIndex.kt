@@ -104,7 +104,8 @@ class LocalSongIndex private constructor(context: Context) :
      * [limit] 限制条数（默认 500），结果按歌名排序。
      */
     fun search(keyword: String?, limit: Int = 500): List<Song> {
-        val key = keyword?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        // 关键词归一化：去掉 '-'、'+'、空格等符号，只按字母/数字/中文匹配（A-Lin → alin）。
+        val key = keyword?.trim()?.lowercase(Locale.ROOT)?.filter { it.isLetterOrDigit() }.orEmpty()
         if (key.isEmpty()) return emptyList()
         val like = "%$key%"
         val songs = ArrayList<Song>()
