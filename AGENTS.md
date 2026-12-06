@@ -1,26 +1,30 @@
-# 麦动 KTV — 项目开发约定
+# 灵动 KTV（Lindo KTV）— 项目开发约定
 
 > 本文件供后续开发（含 AI 助手会话）遵循，优先级高于默认习惯。
 
-## 一、代码同步与发布策略（2026-10-01 更新）
+## 一、代码同步与发布策略（2026-12-06 更新）
 
-**代码主仓库：Gitea `http://ck.ac19.cn:6699/admin/maidong-ktv`**
+**代码主仓库：GitHub `git@github.com:lindo-zy/Lindo-ktv.git`（SSH）**
+
+> 品牌更名「灵动KTV」时远端已整体迁移到 GitHub。**Gitea / Gitee 远端已删除，
+> 只推 GitHub，不要再按旧文档推其他远端**（2026-12-06 用户明确）。
 
 | 远端 | 地址 | 用途 |
 |---|---|---|
-| `origin` | `http://ck.ac19.cn:6699/admin/maidong-ktv.git` | ✅ 代码主仓库；**已配置双推送**，`git push origin master` 同时推 Gitea + Gitee |
-| `gitee` | `https://gitee.com/weishilong/maidong-ktv.git` | 🌐 **开源镜像（同步源码）**；自 2026-10-01 起与 Gitea 同步全部源码与 tag |
-| `upstream` | `https://gitea.kasugano.cn/zijunchiang/maidong-ktv.git` | 原始仓库（只读参考，不推送） |
+| `origin` | `git@github.com:lindo-zy/Lindo-ktv.git` | ✅ 唯一远端（fetch/push 各一行，SSH） |
 
-### 四条硬性规则
+> 历史仓库（均已不再推送，仅供追溯）：
+> Gitea `http://ck.ac19.cn:6699/admin/maidong-ktv`、
+> Gitee `https://gitee.com/weishilong/maidong-ktv`、
+> 上游 `https://gitea.kasugano.cn/zijunchiang/maidong-ktv`。
+
+### 硬性规则
 
 1. **推送失败只重试 3 次**：推送失败时最多重试 **3 次**（间隔约 60s）。3 次仍失败就**停止重试**，
    改动保留为本地 commit，**留到下次一起同步**（不要无限重试）。恢复同步时直接 `git push origin master`
-   把积压的 commit 一并推上即可。注意：`origin` 配了两个 pushurl（Gitea 在前、Gitee 在后），
-   单侧失败会使整条命令返回非 0，需按输出区分是哪一侧失败（Gitea 失败重试；Gitee 失败检查令牌/网络）。
-2. **Gitee 是开源镜像，源码与 Gitea 保持一致**（2026-10-01 起）：Gitee 仓库
-   `weishilong/maidong-ktv` 为**公开**镜像，承载完整源码与 tag，作为对外开源入口。
-   历史策略「Gitee 只发 Release、禁止推源码」自本日起废止。Release 仍按规则 4 由人工指令触发。
+   把积压的 commit 一并推上即可。
+2. **GitHub 是唯一远端**：源码与 tag 都推 `origin`（GitHub）。
+   旧策略「Gitea 主仓库 + Gitee 双推送 / 三处发 Release」自 2026-12-06 起废止。
 3. **版本号递增规则（2026-09-26 更新）**：`versionName` 形如 `<major>.<minor>.<patch>`，
    **patch 取值 0~10、minor 取值 1~10**，每次修改先用掉一个 patch：
    - 常规递增：`1.5.0` → `1.5.1` → … → `1.5.10`；
@@ -30,22 +34,17 @@
    不要在同一个版本号下反复改动交付。
 4. **发布是手动操作**：**未收到明确的「发布新版本」指令时，默认只在本地打包测试**——
    产物按内部测试约定命名 `maidong-ktv-<版本>-<改动说明>-双ABI-release.apk`，
-   **不创建 Release、不上传附件、不推送 tag、不在 Gitea/Gitee 建 Release**。
-   只有收到发布指令后，才按「发布新版本」小节在 Gitea、Gitee、GitHub 三处建 Release。
-   > ⚠️ **不要混淆"交付"与"发布"**：向 Gitea/Gitee `git push origin master` 同步代码（规则 1）、
+   **不创建 Release、不上传附件、不推送 tag**。
+   只有收到发布指令后，才按「发布新版本（GitHub Release）」小节建 Release。
+   > ⚠️ **不要混淆"交付"与"发布"**：向 GitHub `git push origin master` 同步代码（规则 1）、
    > 本地构建/签名出 `*-release.apk`（规则 4 前半段）**都不算发布**，不需要、也不得顺带
    > 建 Release / 打 tag / 传附件。发布动作只有三个：建 Release、打 tag、上传附件；
    > 三者的触发条件只有一个 —— **收到明确的人工发布指令**。若不确定是否已发布，
    > 用 `GET /repos/{owner}/{repo}/releases` 与 `/tags` 核对，不要凭"打过包"推断。
 
 - 凭据：
-  - **Gitea**（代码主仓库）：访问令牌亦写入仓库级远端 URL，直接推送。
-  - **Gitee**（开源镜像）：账号 `weishilong`，私人令牌（`projects` 权限）写在本机远端 URL
-    与 Gitee API 调用中，**不得写入仓库内任何被提交的文件**。
-  - ⚠️ **令牌只出现在 `.git/config` 的远端 URL 中，不进入任何提交**；
-    改动 remote 后请用 `git remote -v` 复核，避免把令牌带进文档或脚本。
-  - ⚠️ **Gitee 仓库必须是 public**：Gitee 的规则是"空仓库不能设为公开"，
-    首次推送源码后才能 `PATCH /api/v5/repos/{owner}/{repo}` 把 `private` 改 `false`。
+  - **GitHub**：SSH key 推送；API（建 Release / 传附件）用 token，**只存在于本机命令行，
+    不得写入仓库内任何被提交的文件**。
   - ⚠️ 本机（Windows）曾因 `http_proxy`/git-credential-manager 导致 git 网络操作挂起，
     仓库级已配置 `credential.helper ""` 与 `http.proxy ""`（直连），**不要删掉这两项**。
 
@@ -53,112 +52,54 @@
 
 ```bash
 cd <仓库根>
-git push origin master              # 同时推 Gitea + Gitee（origin 配了双 pushurl）
-git push origin --tags              # 标签同样双推
+git push origin master              # 只推 GitHub（origin 是唯一远端）
+git push origin --tags              # 标签同样
 ```
 
-> `origin` 已用 `git remote set-url --add --push` 配置两个推送目标（顺序：Gitea → Gitee）。
-> 单独操作某一个镜像时：`git push gitee master`（只推 Gitee）/ `git push origin master`（两边都推）。
-> 新增远端后可用 `git remote -v` 复核推送目标（push 行应有两行）。
+> 用 `git remote -v` 复核：fetch/push 各应只有一行，指向 `github.com:lindo-zy/Lindo-ktv.git`。
+> 若发现多出其他远端或 pushurl，说明配置被改动过，先向用户确认再操作。
 
-### 运行时端点（已全部迁移到 Gitea）
+### 运行时端点（历史遗留，仍指向 Gitea）
 
-App 内部两处端点已指向 Gitea（随本版 APK 生效）：
+> ⚠️ 虽然代码托管已迁 GitHub，但**存量 APK 的更新检查 / JS 热更新端点仍指向 Gitea**
+> （`ck.ac19.cn:6699`），取值来自本地 `secrets.properties`（不入库）：
 
-- `AppUpdateManager.kt`：`ck.ac19.cn:6699/api/v1/repos/admin/maidong-ktv/releases/latest`（App 内检查更新）
-- `KtvJsBridge.kt`：`ck.ac19.cn:6699/admin/maidong-ktv/raw/branch/master/app/src/main/assets/mobile/ktv_api.js`（JS 热更新）
+- `update.releaseApi`（AppUpdateManager.kt）：App 内检查更新
+- `update.jsHotUrl`（KtvJsBridge.kt）：JS 热更新脚本地址
 
-> 注意：Gitea 的 raw 规范路径是 `/raw/branch/<分支>/<文件>`；`/raw/<分支>/<文件>` 会 303 跳转。
-> Gitea 的 raw 与 release 下载对**无 User-Agent** 的请求同样放行（App 裸 socket 可直连）。
-
-### 发布新版本（Gitea Release）
-
-```bash
-# 令牌直接从远端 URL 提取（本机把凭证写在远端 URL 里，不用凭据文件）
-TOKEN=$(git remote get-url origin | sed -nE 's|https?://[^:]+:([^@]+)@ck\.ac19\.cn.*|\1|p')
-
-# 1) 创建 Release（tag 需高于当前 versionName 才会提示更新）
-curl -X POST -u "admin:$TOKEN" -H "Content-Type: application/json" \
-  -d '{"tag_name":"v1.5.7","name":"麦动KTV V1.5.7","body":"更新说明","target_commitish":"master"}' \
-  http://ck.ac19.cn:6699/api/v1/repos/admin/maidong-ktv/releases
-
-# 2) 上传 APK 附件（用返回的 release id；附件名必须 ASCII）
-curl -X POST -u "admin:$TOKEN" \
-  -F "attachment=@maidong-ktv-release.apk" \
-  "http://ck.ac19.cn:6699/api/v1/repos/admin/maidong-ktv/releases/<id>/assets?name=maidong-ktv-release.apk"
-```
-
-> ⚠️ **附件文件名必须为 ASCII**：Gitea 1.27 的规范下载路径
-> `/releases/download/<tag>/<文件名>` 对非 ASCII 文件名返回 404（`/attachments/<uuid>` 直链虽可用，
-> 但 `releases/latest` API 返回的是规范路径）。因此 Gitea 上的附件用
-> `maidong-ktv-V1.2.x-release.apk` 这类 ASCII 名；本地留存的发布包仍可命名
-> `麦动KTV-V1.2.x-release.apk`。
->
-> 上传 22MB APK 约需 70s，注意命令超时设置。
-
-### 发布新版本（Gitee Release）
-
-```bash
-GT=$(git remote get-url gitee | sed -nE 's|https://[^:]+:([^@]+)@gitee\.com.*|\1|p')
-
-# 1) 创建 Release（Gitee 会自动创建同名 tag）
-curl -X POST -H "Authorization: token $GT" -H "Content-Type: application/json" \
-  -d '{"tag_name":"v1.5.7","name":"麦动KTV V1.5.7","body":"更新说明","target_commitish":"master"}' \
-  https://gitee.com/api/v5/repos/weishilong/maidong-ktv/releases
-
-# 2) 上传 APK 附件（表单字段名是 file，不是 attachment；用返回的 release id）
-curl -X POST -H "Authorization: token $GT" \
-  -F "file=@maidong-ktv-release.apk" \
-  "https://gitee.com/api/v5/repos/weishilong/maidong-ktv/releases/<id>/attach_files"
-```
-
-> Gitee 附件名**可用中文**（ASCII 限制只针对 Gitea 1.27），上传 22MB 约 4s。
-> 发布后务必校验下载：`curl -sL <browser_download_url> | md5sum` 应与本地发布包一致
-> （Gitea 侧同样要校验 `/releases/download/<tag>/<文件>` 规范路径返回 200）。
->
-> **发版时 Gitea、Gitee、GitHub 三处都要建 Release**（Gitee 2026-10-01 起，GitHub 2026-10-27 起）：
-> Gitea 供 App 内更新检查，Gitee / GitHub 供开源页访客下载，三边保持同 tag、同附件名
-> （`maidong-ktv-release.apk`，Gitee 也必须用 ASCII 名以便与另两端一致）。
+> 端点变更只需改 `secrets.properties` 重新打包，无需改源码。
+> Gitea raw 规范路径是 `/raw/branch/<分支>/<文件>`；`/raw/<分支>/<文件>` 会 303 跳转。
 
 ### 发布新版本（GitHub Release）
+
+> 2026-12-06 起只在 GitHub 建 Release。旧 Gitea / Gitee Release 流程已废止，
+> 踩坑要点压缩归档于本节末尾。
 
 > ⚠️ 本机沙箱代理封了 `github.com:443`（CONNECT 502），但 `api.github.com` 与
 > `uploads.github.com` 可用，**建 Release / 传附件走 API 没问题**；只有浏览器式大文件下载
 > 会被代理截断（校验附件用 API 返回的 `digest`（sha256）与 `size`，不要用 curl 下载比对）。
 
 ```bash
-# 前置：先把源码与 tag 镜像过去（Gitee → GitHub，含 GitHub 专属徽章版 README）
-bash /e/work/backups/sync-gitee-to-github.sh
-
-# 1) 建 Release（tag 已由上一步推送，target_commitish 用 master）
+# 1) 建 Release（tag 需先 git push origin 推上 GitHub；target_commitish 用 master）
 curl -X POST -H "Authorization: token $GH" -H "Content-Type: application/json" \
-  -d '{"tag_name":"v1.5.10","name":"麦动KTV V1.5.10","body":"更新说明","target_commitish":"master"}' \
-  https://api.github.com/repos/ktv668899/maidong-ktv/releases
+  -d '{"tag_name":"v1.6.22","name":"灵动KTV V1.6.22","body":"更新说明","target_commitish":"master"}' \
+  https://api.github.com/repos/lindo-zy/Lindo-ktv/releases
 
 # 2) 上传附件（body 走二进制，Content-Type 用 android 包；用返回的 release id）
 curl -X POST -H "Authorization: token $GH" \
   -H "Content-Type: application/vnd.android.package-archive" \
   --data-binary "@maidong-ktv-release.apk" \
-  "https://uploads.github.com/repos/ktv668899/maidong-ktv/releases/<id>/assets?name=maidong-ktv-release.apk"
+  "https://uploads.github.com/repos/lindo-zy/Lindo-ktv/releases/<id>/assets?name=maidong-ktv-release.apk"
 ```
 
 > 校验：`GET /releases/assets/{asset_id}` 返回的 `digest`（`sha256:...`）应与本地
 > `sha256sum maidong-ktv-release.apk` 完全一致，`state` 为 `uploaded`。
 > 令牌只存在于本机命令行，**不得写入仓库内任何文件**。
->
-> ⚠️ **跨机镜像历史 Release 时附件地址必须换公网**：Gitea API 返回的
-> `browser_download_url` 指向内网 `172.18.20.4:3000`，不同网段的机器不可达
-> （会下到 94 字节的错误响应）。需替换为 `http://ck.ac19.cn:6699/...` 再下载。
->
-> ⚠️ **Gitee 附件无法单独删除**（列表接口不返回 `attach_file_id`）：附件传错了只能
-> `DELETE /releases/{id}` 删掉整个 Release 再重建（实测删 Release **不会**删除 git tag）。
->
-> ⚠️ **Gitee 的「最新版」按创建时间判定，与 tag 号无关**：`/releases/latest` 和发行版
-> 页首条都取「最近创建」的 Release。因此**镜像历史版本时必须按版本从旧到新依次创建**
-> （v1.5.1 → v1.5.2 → … → v1.5.7），否则建得更晚的旧版本会被当成最新版（实测把
-> v1.5.1~v1.5.6 批量补建后，latest 错误指向了 v1.5.1）。已建错的只能删除全部 Release
-> 再按序重建。新建 Release 之间留 2~3 秒，保证 created_at 严格递增。
 
+> 📦 **历史归档（Gitea/Gitee Release，已废止）**：曾三处发版。当时的坑——Gitea 附件名必须
+> ASCII；Gitee 附件无法单独删除（只能删整个 Release，删 Release 不删 tag）；Gitee「最新版」
+> 按创建时间判定，镜像历史版本须按版本从旧到新依次创建；Gitea API 的
+> `browser_download_url` 指内网地址，跨机下载需替换为 `http://ck.ac19.cn:6699/...`。
 ## 二、构建与产物
 
 ### 构建（release，双 ABI）
@@ -546,7 +487,7 @@ $BT/apksigner verify 目标名.apk
   才用计算高度」：调音弹窗里唯一可伸缩的是 EQ 频段区，采用**两遍 fit**（先 `panel.measure()`
   实测内容高度，超出预算就把频段区减掉，再调 `fitDialogToScreen`），这样收缩的永远是频段区
   而不是文字；频段区下限 dp(96)，再放不下才滚动。大字体(系统字体缩放)同理自动兜住
-- **仓库可见性**：Gitea 仓库保持 **public**（若后续把 App 更新/热更新端点迁到 Gitea，非 public 会导致 403）
+- **仓库可见性**：GitHub 仓库（lindo-zy/Lindo-ktv）保持 **public**；历史 Gitea 仓库（App 更新端点所在）也应保持 public，否则未带令牌的存量 APK 检查更新会 403
 
 ## 四、局域网点歌分支（`feature/lan-song-server`）的约定
 
@@ -582,7 +523,7 @@ $BT/apksigner verify 目标名.apk
 
 ## 五、敏感信息管理（2026-12-06 新增，硬性规则）
 
-**背景**：Gitee / GitHub 是公开开源镜像，任何进入提交的密钥等于公开泄露（历史上 `tsdecrypt_keys.py`、
+**背景**：GitHub（lindo-zy/Lindo-ktv，公开仓库）任何进入提交的密钥等于公开泄露（且历史 commit 中旧密钥仍可翻出，建议尽快轮换）（历史上 `tsdecrypt_keys.py`、
 `ktv_api.js`、`SongUrlResolver.kt` 里的密钥曾直接入库，2026-12-06 起全部迁出）。
 
 **规则：下载取址 / 解密 / 更新 / 签名相关的密钥、口令、内部端点，一律放本地配置文件管理，
