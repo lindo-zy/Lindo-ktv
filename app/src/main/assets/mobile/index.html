@@ -57,6 +57,12 @@
         </article>
 
         <article class="next-card"><div class="next-number">02</div><div><small>下一首</small><b id="nextSong">队列为空</b></div><button data-page="queue">查看队列 <span>›</span></button></article>
+
+        <button id="lanAdmin" class="lan-admin hidden" type="button">
+          <span class="lan-admin-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="4" width="19" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span>
+          <span class="lan-admin-copy"><b>电脑端后台</b><small id="lanAdminInfo">正在获取后台地址…</small></span>
+          <span class="lan-admin-open">打开<i>›</i></span>
+        </button>
       </section>
 
       <section id="search" class="page">
@@ -84,6 +90,17 @@
     </main>
 
     <nav><button data-page="remote" class="active"><i class="nav-remote"></i><span>遥控</span></button><button data-page="search"><i class="nav-search"></i><span>搜歌</span></button><button data-page="queue"><i class="nav-queue"></i><span>已点</span><b id="navCount" class="hidden">0</b></button></nav>
+  </div>
+  <div id="lanAdminSheet" class="sheet-mask hidden">
+    <div class="sheet" role="dialog" aria-labelledby="lanAdminSheetTitle">
+      <h3 id="lanAdminSheetTitle">打开电脑端后台？</h3>
+      <p>将离开点歌页，在浏览器中打开电脑端管理后台，可批量下歌、管理下载与歌单。</p>
+      <div class="sheet-url"><i></i><b id="lanAdminUrl"></b></div>
+      <div class="sheet-actions">
+        <button id="lanAdminCancel" type="button">取消</button>
+        <button id="lanAdminOpen" class="primary" type="button">在浏览器打开 ↗</button>
+      </div>
+    </div>
   </div>
   <div id="toast"></div>
   <script src="/mobile/app.js"></script>

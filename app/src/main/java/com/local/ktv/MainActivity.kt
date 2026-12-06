@@ -4220,6 +4220,18 @@ class MainActivity : AppCompatActivity() {
             put("micVolume", micVolume)
             // 均衡器状态(远程点歌页面的均衡器入口据此渲染频段)
             put("equalizer", equalizerJson())
+            // 局域网后端(电脑端 lan-server)信息: 已连上时下发给手机页, 供「电脑端后台」入口跳转。
+            // 只读内存状态(serverUrl/serverInfo), 不发起任何网络请求。
+            val lanCatalog = library.catalog
+            if (lanCatalog.isAvailable() && lanCatalog.serverUrl().isNotEmpty()) {
+                val lanInfo = lanCatalog.serverInfo()
+                put("lanBackend", JSONObject().apply {
+                    put("url", lanCatalog.serverUrl())
+                    put("host", lanCatalog.serverDisplayHost())
+                    if (lanInfo != null && !lanInfo.name.isNullOrEmpty()) put("name", lanInfo.name)
+                    if (lanInfo != null && lanInfo.songs >= 0) put("songs", lanInfo.songs)
+                })
+            }
         }
     }
 

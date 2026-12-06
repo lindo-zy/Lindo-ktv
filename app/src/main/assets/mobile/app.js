@@ -4,7 +4,8 @@ const uiState = {
   page: 1, query: "", searchMode: "song", busy: false,
   hotPage: 1, hotPageSize: 10, hotBusy: false,
   visible: true, connected: false, eqEnabled: false,
-  equalizer: null, searchAbort: null, searchKey: ""
+  equalizer: null, searchAbort: null, searchKey: "",
+  lanBackendUrl: ""
 };
 
 function escapeHtml(value) {
@@ -85,9 +86,28 @@ async function refresh() {
     // 均衡器卡片默认收起: 收起时跳过 DOM 更新(避免每秒轮询重绘), 展开时再渲染一次。
     uiState.equalizer = data.equalizer;
     if (!$("#eqBody")?.classList.contains("hidden")) renderEqualizer(data.equalizer);
+    updateLanAdmin(data.lanBackend);
   } catch (_) {
     setConnected(false);
+    updateLanAdmin(null);
   }
+}
+
+// ─── 电脑端后台入口(lan-server)：只在电视侧已连上后端时显示 ───
+function updateLanAdmin(backend) {
+  const card = $("#lanAdmin");
+  if (!card) return;
+  if (!backend || !backend.url) {
+    card.classList.add("hidden");
+    uiState.lanBackendUrl = "";
+    return;
+  }
+  const songs = backend.songs > 0 ? ` · 曲库 ${backend.songs.toLocaleString()} 首` : "";
+  const info = `${backend.host || backend.url}${songs}`;
+  const infoNode = $("#lanAdminInfo");
+  if (infoNode && infoNode.textContent !== info) infoNode.textContent = info;
+  uiState.lanBackendUrl = backend.url;
+  card.classList.remove("hidden");
 }
 
 // ─── 均衡器（与设备端 KtvEqualizer 同步，频段由设备真实能力决定）───
@@ -344,6 +364,22 @@ $("#eqCollapse")?.addEventListener("click", () => {
   // 展开时补一次渲染(收起期间轮询跳过了 EQ 的 DOM 更新)。
   if (!collapsed) renderEqualizer(uiState.equalizer);
 });
+// 电脑端后台入口: 先弹确认层(避免误触跳走), 确认后新标签页打开电脑端管理后台。
+$("#lanAdmin")?.addEventListener("click", () => {
+  if (!uiState.lanBackendUrl) return;
+  $("#lanAdminUrl").textContent = uiState.lanBackendUrl;
+  $("#lanAdminSheet").classList.remove("hidden");
+});
+$("#lanAdminCancel")?.addEventListener("click", () => $("#lanAdminSheet").classList.add("hidden"));
+$("#lanAdminSheet")?.addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) $("#lanAdminSheet").classList.add("hidden");
+});
+$("#lanAdminOpen")?.addEventListener("click", () => {
+  const url = uiState.lanBackendUrl;
+  $("#lanAdminSheet").classList.add("hidden");
+  if (url) window.open(url, "_blank", "noopener");
+});
+
 document.addEventListener("visibilitychange", () => { uiState.visible = !document.hidden; if (uiState.visible) refresh(); });
 // 搜索进行中暂停状态轮询: 避免与设备端 1GB 曲库查询抢 I/O。
 window.setInterval(() => { if (uiState.visible && !uiState.busy) refresh(); }, 1000);
