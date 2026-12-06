@@ -12,6 +12,7 @@ import os
 import sys
 from typing import Callable, Optional
 
+from . import tsdecrypt_keys
 from .tsdecrypt_keys import HHC1_KEYS, HHC2_KEYS, THUNDER_KEYS
 
 LOG = logging.getLogger("lan_server.tsdecrypt")
@@ -154,6 +155,9 @@ def _resolve_key(header: bytes) -> bytes:
     table = _KEY_TABLES.get(bytes(header[500:512]))
     if table is None:
         raise ValueError("Unknown Thunder encryption signature")
+    if not table or len(table) <= (header[53] & 0x0F):
+        # 密钥表来自本地文件（不入库）；缺失时明确报错并指引，而不是 KeyError。
+        raise RuntimeError(tsdecrypt_keys.keys_hint())
     return bytes.fromhex(table[header[53] & 0x0F])
 
 

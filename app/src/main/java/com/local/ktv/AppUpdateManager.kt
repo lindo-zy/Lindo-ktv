@@ -13,9 +13,9 @@ import java.net.URL
 
 /** Gitea Release based in-app updater. */
 object AppUpdateManager {
-    private const val LATEST_RELEASE_API =
-        "http://ck.ac19.cn:6699/api/v1/repos/admin/maidong-ktv/releases/latest"
-    private const val PUBLIC_GITEA_BASE = "http://ck.ac19.cn:6699"
+    // 更新端点来自 secrets.properties（不入库），构建时注入 BuildConfig
+    private val LATEST_RELEASE_API: String = BuildConfig.UPDATE_RELEASE_API
+    private val PUBLIC_GITEA_BASE: String = BuildConfig.UPDATE_GITEA_BASE
 
     data class Release(
         val version: String,

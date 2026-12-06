@@ -579,3 +579,34 @@ $BT/apksigner verify 目标名.apk
   电脑端：`cd lan-server && python -B -m unittest discover -s tests`（73 项）。完整步骤见交接文档第 3 节。
 - **尽早提交**：新文件写完就 `git add`，一个阶段做完就本地提交。2026-12-05 这个分支未提交的新文件曾被会话之外的操作
   从工作区删掉，靠会话记录逐条重放才恢复。
+
+## 五、敏感信息管理（2026-12-06 新增，硬性规则）
+
+**背景**：Gitee / GitHub 是公开开源镜像，任何进入提交的密钥等于公开泄露（历史上 `tsdecrypt_keys.py`、
+`ktv_api.js`、`SongUrlResolver.kt` 里的密钥曾直接入库，2026-12-06 起全部迁出）。
+
+**规则：下载取址 / 解密 / 更新 / 签名相关的密钥、口令、内部端点，一律放本地配置文件管理，
+禁止硬编码进任何被提交的源文件（.kt / .js / .py / .gradle / .json / .xml 等）。**
+
+统一入口（全部已 gitignore，模板入库）：
+
+| 内容 | 本地文件（不入库） | 模板（入库） | 读取方 |
+|---|---|---|---|
+| 歌曲源密钥、设备 SN、更新端点、签名口令（App 侧） | `secrets.properties`（仓库根） | `secrets.properties.example` | `app/build.gradle` 构建时注入 BuildConfig |
+| 歌曲源密钥、设备 SN（lan-server 侧） | `lan-server/config.json` | `lan-server/config.example.json` | `lan_server/config.py`（或环境变量 `KTV_*`） |
+| TS 解密密钥表（3×16 把 AES-128） | `lan-server/local_keys.json` | `lan-server/local_keys.example.json` | `lan_server/tsdecrypt_keys.py`（或 `KTV_DECRYPT_KEYS_FILE`） |
+
+实施要点：
+
+1. **App 侧**：`Kotlin` 代码读 `BuildConfig.SONG_APP_ID` 等字段；`ktv_api.js` 的 CONFIG
+   从 `window.__KTV_CONFIG__` 取值（由 `KtvJsBridge.wrapHtml` 在脚本执行前注入，热更新的
+   远端 JS 同样适用）。**JS 可热更新，因此 JS 文件永远不得携带密钥。**
+2. **缺配置要报错指路**：`app/build.gradle` 缺 `secrets.properties` 直接抛 GradleException；
+   `config.py` 缺歌曲源密钥启动即 `SystemExit` 并提示模板位置；`tsdecrypt` 密钥表缺失时
+   报 `keys_hint()` 指引。不要回退到任何默认密钥。
+3. **新增敏感项时**：加到 `secrets.properties`（App 侧）或对应 config 文件 + 模板，
+   严禁为图方便直接写死在代码里。提交前用 `git status` / `git diff --cached` 确认
+   配置文件本体不在暂存区。
+4. **历史泄露**：上述密钥在历史提交中已公开，正式轮换前不要再把新密钥写回代码。
+5. **本机（Windows）与部署机（Linux）都要各自放置本地配置文件**；换机 / 重新克隆后
+   先复制模板填值，再构建 / 启动。

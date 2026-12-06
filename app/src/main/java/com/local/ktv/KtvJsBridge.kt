@@ -11,6 +11,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -40,9 +41,9 @@ class KtvJsBridge(context: Context) {
         private const val TAG = "KtvJsBridge"
         private const val JS_FILE = "mobile/ktv_api.js"
         private const val CACHE_FILE = "ktv_api_cache.js"
-        // 热更新脚本地址(Gitea 主仓库; raw 规范路径为 /raw/branch/<分支>/<文件>)
-        private const val REMOTE_JS_URL =
-            "http://ck.ac19.cn:6699/admin/maidong-ktv/raw/branch/master/app/src/main/assets/mobile/ktv_api.js"
+        // 热更新脚本地址：来自 secrets.properties（不入库），构建时注入 BuildConfig
+        // (Gitea 主仓库; raw 规范路径为 /raw/branch/<分支>/<文件>)
+        private val REMOTE_JS_URL: String = BuildConfig.UPDATE_JS_HOT_URL
         private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
         private const val JS_REQUEST_TIMEOUT_MS = 180_000
         /** WebView 初始化看门狗：超过这个时间还没就绪就判定本机 WebView 不可用。 */
@@ -51,7 +52,9 @@ class KtvJsBridge(context: Context) {
         // mac 取本机「当前在用网卡」的硬件地址(读不到时回退历史抓包值, 见 DeviceMac);
         // sn 沿用抓包注册值, 保证 mac 变化后仍能对上原有账号体系。
         private val DEVICE_MAC: String get() = DeviceMac.effective()
-        internal const val DEVICE_SN = "2d7bb4a7d7f8"
+        // 设备注册 SN：来自 secrets.properties（不入库），构建时注入 BuildConfig。
+        // 源站按 device 识别, 随机/变化的 device 会被风控; mac 变化后靠它对上原有账号体系。
+        internal val DEVICE_SN: String = BuildConfig.DEVICE_SN
 
         /**
          * 断网重连后重置歌曲源会话。
@@ -363,6 +366,22 @@ class KtvJsBridge(context: Context) {
         }, "ktv-js-updater").start()
     }
 
+    /**
+     * 歌曲源敏感配置（来自 secrets.properties → BuildConfig），在 JS 脚本之前注入
+     * `window.__KTV_CONFIG__`。ktv_api.js 不再携带任何密钥（热更新的远端脚本同样
+     * 从这里取值），配置变更只需改 secrets.properties 重新打包，无需发新 JS。
+     */
+    private fun jsConfigScript(): String {
+        val config = JSONObject()
+            .put("APP_ID", BuildConfig.SONG_APP_ID)
+            .put("APP_KEY", BuildConfig.SONG_APP_KEY)
+            .put("SDK_KEY", BuildConfig.SONG_SDK_KEY)
+            .put("HOSTS", JSONArray(BuildConfig.SONG_HOSTS.split(',').map { it.trim() }.filter { it.isNotEmpty() }))
+            .put("MWS", BuildConfig.SONG_MWS)
+            .put("RSA_PUBKEY", BuildConfig.SONG_RSA_PUBKEY)
+        return "window.__KTV_CONFIG__ = ${config.toString()};"
+    }
+
     private fun wrapHtml(script: String): String {
         val escaped = script.replace("</script", "<\\/script", ignoreCase = true)
         // 诊断 + console 桥（必须在主脚本之前执行）：
@@ -396,7 +415,9 @@ class KtvJsBridge(context: Context) {
               } catch(e) {}
             })();
         """.trimIndent()
-        return "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><script>$consoleBridge</script>" +
+        return "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>" +
+            "<script>${jsConfigScript()}</script>" +
+            "<script>$consoleBridge</script>" +
             "<script>$escaped</script></body></html>"
     }
 

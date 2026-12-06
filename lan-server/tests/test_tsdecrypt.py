@@ -5,13 +5,20 @@ import tempfile
 import unittest
 
 from lan_server import tsdecrypt
+from lan_server import tsdecrypt_keys
 from helpers import SIGNATURES, encrypt_ts, synthetic_ts
+
+# 密钥表来自本地文件（不入库）；新克隆环境缺 lan-server/local_keys.json 时，
+# 依赖真实密钥的用例跳过（encrypt/decrypt roundtrip 用同一把密钥，需表非空）。
+REQUIRES_KEYS = unittest.skipUnless(tsdecrypt_keys.keys_available(),
+                                    "解密密钥表不可用（缺 lan-server/local_keys.json）")
 
 
 def small_ts(packets: int = 2000, trailing: int = 0) -> bytes:
     return synthetic_ts(180_000, packets=packets) + b"\x00" * trailing
 
 
+@REQUIRES_KEYS
 class TsDecryptTest(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = tempfile.mkdtemp(prefix="ktv-dec-")

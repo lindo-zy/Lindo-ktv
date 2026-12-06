@@ -23,31 +23,25 @@ import java.util.Collections
  * ⚠️ 它**必须走与 JS 相同的 HTTP 通道**（[KtvJsBridge.rawCleanGet] 的裸 Socket，
  * 只发 Host + Accept），否则会被源站风控拒绝（带 UA/Connection 头会被判"异常行为"）。
  *
- * ⚠️ 这里的 APP_ID/APP_KEY/SDK_KEY/HOSTS 是 `ktv_api.js` CONFIG 的镜像。
- * 源站配置若变更，JS 可热更新而这里需要发版 —— 因此它**只作为兜底**：
- * WebView 可用时仍以 JS 为准（见 [SongApiClient.getSongDownloadUrl]）。
+ * ⚠️ 这里的 APP_ID/APP_KEY/SDK_KEY/HOSTS 来自 secrets.properties（不入库），
+ * 构建时注入 BuildConfig；JS 侧同一份配置由 KtvJsBridge 注入 `window.__KTV_CONFIG__`。
+ * 源站配置若变更，需改 secrets.properties 后重新打包（JS 可热更新而原生侧需发版）
+ * —— 因此它**只作为兜底**：WebView 可用时仍以 JS 为准（见 [SongApiClient.getSongDownloadUrl]）。
  */
 object SongUrlResolver {
     private const val TAG = "SongUrlResolver"
 
-    // ── 以下与 assets/mobile/ktv_api.js 的 CONFIG 保持一致 ──
+    // ── 以下敏感配置来自 secrets.properties（不入库），构建时注入 BuildConfig ──
     // 注意 VER/VN 与 KtvJsBridge 注入 JS 时覆盖的值一致（不是 JS 文件里的原始值）。
-    private const val APP_ID = "d4eeacc6cec3434fbc8c41608a3056a0"
-    private const val APP_KEY = "024210cba40d4385a93e6c2d3249bfb5"
-    private const val SDK_KEY = "19042303a8374f67ae3fe1e25c97936f"
+    private val APP_ID: String = BuildConfig.SONG_APP_ID
+    private val APP_KEY: String = BuildConfig.SONG_APP_KEY
+    private val SDK_KEY: String = BuildConfig.SONG_SDK_KEY
     private const val VER = "2.0"
     private const val VN = "4.1.3.03281430"
     private const val TIMEOUT_MS = 8_000
 
-    private val DEFAULT_HOSTS = listOf(
-        "http://w.w345.my",
-        "http://desktok.top",
-        "http://mm.kk456.top",
-        "http://w.w345.my:66",
-        "http://z.w345.my",
-        "http://b.sktv.top",
-        "http://w345.my",
-    )
+    private val DEFAULT_HOSTS: List<String> =
+        BuildConfig.SONG_HOSTS.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
     /** 运行时源优先级（与 JS 一样：解析失败的源沉到队尾）。 */
     private val hostOrder: MutableList<String> = Collections.synchronizedList(DEFAULT_HOSTS.toMutableList())

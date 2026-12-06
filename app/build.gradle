@@ -3,6 +3,23 @@ plugins {
     id "org.jetbrains.kotlin.android"
 }
 
+// ── 敏感配置加载（不入库，见 AGENTS.md「敏感信息管理」）──────────────────
+// 密钥 / 端点 / 签名口令一律放仓库根 secrets.properties（已 gitignore），
+// 禁止硬编码进任何被提交的源文件。模板见 secrets.properties.example。
+def secretsProps = new Properties()
+def secretsFile = rootProject.file("secrets.properties")
+if (!secretsFile.isFile()) {
+    throw new GradleException(
+        "缺少敏感配置文件 secrets.properties（含签名口令、歌曲源密钥、更新端点）。\n" +
+        "请复制 secrets.properties.example 为 secrets.properties 并填入真实值。")
+}
+secretsFile.withInputStream { secretsProps.load(it) }
+static String esc(String v) { return '"' + (v ?: '').replace('\\', '\\\\').replace('"', '\\"') + '"' }
+static String escList(String v) {
+    def items = (v ?: '').split(',').collect { it.trim() }.findAll { it }
+    return '[' + items.collect { '"' + it.replace('"', '\\"') + '"' }.join(', ') + ']'
+}
+
 android {
     namespace "com.local.ktv"
     compileSdk 35
@@ -11,8 +28,8 @@ android {
         applicationId "com.local.ktv"
         minSdk 19
         targetSdk 25
-        versionCode 63
-        versionName "1.6.20"
+        versionCode 64
+        versionName "1.6.21"
         ndk {
             // 双 ABI 打包:兼容 64 位(Exynos 1580 等 arm64-v8a)与 32 位设备(极米 Play 超越版
             // 的 Amlogic 950X2/S905X2 采用 32 位 Android 用户态,必须包含 armeabi-v7a,否则
@@ -21,6 +38,18 @@ android {
             abiFilters "armeabi-v7a", "arm64-v8a"
         }
         // 曲库（muse.db，约 1GB）只部署在电脑端（lan-server），App 不再打包、下载或安装任何曲库文件。
+
+        // 敏感配置（来自 secrets.properties，不入库）：下载取址 / 设备 / 更新端点
+        buildConfigField "String", "SONG_APP_ID", esc(secretsProps.getProperty("song.appId"))
+        buildConfigField "String", "SONG_APP_KEY", esc(secretsProps.getProperty("song.appKey"))
+        buildConfigField "String", "SONG_SDK_KEY", esc(secretsProps.getProperty("song.sdkKey"))
+        buildConfigField "String", "SONG_HOSTS", escList(secretsProps.getProperty("song.hosts"))
+        buildConfigField "String", "SONG_MWS", esc(secretsProps.getProperty("song.mws"))
+        buildConfigField "String", "SONG_RSA_PUBKEY", esc(secretsProps.getProperty("song.rsaPubkey"))
+        buildConfigField "String", "DEVICE_SN", esc(secretsProps.getProperty("device.sn"))
+        buildConfigField "String", "UPDATE_RELEASE_API", esc(secretsProps.getProperty("update.releaseApi"))
+        buildConfigField "String", "UPDATE_GITEA_BASE", esc(secretsProps.getProperty("update.giteaBase"))
+        buildConfigField "String", "UPDATE_JS_HOT_URL", esc(secretsProps.getProperty("update.jsHotUrl"))
 
         // ⚠️ Android 4.4 (API 19) 必需:交给 support library(androidx.vectordrawable)在低版本
         // 运行时把 <vector> 物化成 VectorDrawableCompat,而不是由 AGP 在打包时把它们光栅化成
@@ -38,13 +67,13 @@ android {
         vectorDrawables.useSupportLibrary = true
     }
 
-    // 签名配置:使用已有的 ktv_keystore.jks
+    // 签名配置:口令来自 secrets.properties(不入库);keystore 文件本身也在仓库外
     signingConfigs {
         release {
-            storeFile file("../../ktv_keystore.jks")
-            storePassword "123456"
-            keyAlias "ktv"
-            keyPassword "123456"
+            storeFile file(secretsProps.getProperty("ktv.storeFile"))
+            storePassword secretsProps.getProperty("ktv.storePassword")
+            keyAlias secretsProps.getProperty("ktv.keyAlias")
+            keyPassword secretsProps.getProperty("ktv.keyPassword")
         }
     }
 

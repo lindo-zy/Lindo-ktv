@@ -3,5 +3,11 @@
   "db": "../muse.db",
   "songs_dir": "data/songs",
   "resolution": "720",
-  "strict_url_check": true
+  "strict_url_check": true,
+  "_comment_sensitive": "以下歌曲源密钥/设备 SN 为敏感信息：复制本文件为 config.json（已 gitignore）后填入真实值，禁止写进任何被提交的源文件。真实值与仓库根 secrets.properties（App 侧）保持一致。",
+  "source": "",
+  "app_id": "",
+  "app_key": "",
+  "sdk_key": "",
+  "sn": ""
 }

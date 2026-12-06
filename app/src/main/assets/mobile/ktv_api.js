@@ -19,19 +19,23 @@
   // KTV_BRIDGE_API: 9 (Android 缓存校验标记，请勿删除)
 
   // ─── 配置 ──────────────────────────────────────────
-  var CONFIG = {
-    APP_ID:  'd4eeacc6cec3434fbc8c41608a3056a0',
-    APP_KEY: '024210cba40d4385a93e6c2d3249bfb5',
-    SDK_KEY: '19042303a8374f67ae3fe1e25c97936f',
-    VN:      '4.100.5.11121504',
-    VER:     '4',
-    // 歌曲源(唯一; 运行时按可用性自动排序, 解析失败的源沉底)。
-    HOSTS:   [
-      'http://zk.ktv1.top:6677',
-    ],
-    MWS:     'https://mws.cherryonline.cn',
-    RSA_PUBKEY: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAucL0oFErd7REM6TSNa3EZdN1YaOs4J1eCybLPyoQ9ru3q1HU67agC9FzhrCG/RvAQUya5iPmQ8Caed05vqcCVcyJChmkSOGQ7DVShe2rGuTMNlpoRV6UzfcraaVS++7m2K/+kSZJ8OAhhhVuqPruMjsFYpdtstAwvyZT28b+eENwzpp9UHqsooZc7FZ0H8kTbs6XMkw4nIWo+4HoPAhNLEY+xdHvwY6drF/3WDTvsaoMrs73TVQCEEHzZNIz2H/is9VLMnIyOfnfcJi9br78Fj2xHzxu3sAySBOTVLmUMxqYh/g1ox5OXGcW93HJkQLkBi42tFAEkWYlYyl93+jbbQIDAQAB'
-  };
+  // 敏感字段(APP_ID/APP_KEY/SDK_KEY/HOSTS/MWS/RSA_PUBKEY)不入库:
+  // 由 KtvJsBridge 在脚本执行前注入 window.__KTV_CONFIG__(值来自构建时的
+  // secrets.properties → BuildConfig)。本文件可热更新,因此不得携带任何密钥。
+  var CONFIG = (function() {
+    var injected = (typeof window !== 'undefined' && window.__KTV_CONFIG__) || {};
+    return {
+      APP_ID:  injected.APP_ID || '',
+      APP_KEY: injected.APP_KEY || '',
+      SDK_KEY: injected.SDK_KEY || '',
+      VN:      '4.100.5.11121504',
+      VER:     '4',
+      // 歌曲源(唯一; 运行时按可用性自动排序, 解析失败的源沉底)。
+      HOSTS:   (injected.HOSTS && injected.HOSTS.length) ? injected.HOSTS.slice() : [],
+      MWS:     injected.MWS || '',
+      RSA_PUBKEY: injected.RSA_PUBKEY || ''
+    };
+  })();
 
   // ─── 工具函数 ──────────────────────────────────────
   function randomHex(n) {
