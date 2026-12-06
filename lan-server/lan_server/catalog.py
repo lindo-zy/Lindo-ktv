@@ -18,7 +18,7 @@ from typing import Any, List, Optional, Sequence, Tuple
 LOG = logging.getLogger("lan_server.catalog")
 
 MAX_ROWS = 5000
-# 电视端 songsByFilenames 按每批 400 个文件名查一次（把 U 盘 / SMB 上的文件对回曲库条目）。
+# 电视端 songsByFilenames 按每批 400 个文件名查一次（把 U 盘上的文件对回曲库条目）。
 MAX_ARGS = 1000
 MAX_SQL_LENGTH = 20000
 QUERY_TIMEOUT_S = 30.0

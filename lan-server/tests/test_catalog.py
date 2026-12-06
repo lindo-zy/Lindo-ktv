@@ -237,7 +237,7 @@ class RealCatalogTest(unittest.TestCase):
         self.assertEqual(sorted(row[5] for row in rows), ["4100007.ts", "4100026.ts"])
 
     def test_filename_lookup_in_batches_of_400(self) -> None:
-        """电视端 songsByFilenames 每批带 400 个文件名（U 盘 / SMB 上的文件对回曲库条目）。"""
+        """电视端 songsByFilenames 每批带 400 个文件名（U 盘上的文件对回曲库条目）。"""
         _, sample = self.catalog.query("SELECT filename FROM songs WHERE deleted_at IS NULL LIMIT 400", [])
         names = [row[0] for row in sample]
         self.assertEqual(len(names), 400)

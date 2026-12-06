@@ -42,7 +42,6 @@
 
 ```
 python lan_server.py [--db muse.db] [--songs DIR] [--port 8787] [--no-strict-url]
-                    [--smb-port 14450] [--smb-root DIR] [--no-smb]
 ```
 
 优先级：命令行 > 环境变量 > `lan-server/config.json` > 内置默认值。
@@ -55,11 +54,6 @@ python lan_server.py [--db muse.db] [--songs DIR] [--port 8787] [--no-strict-url
 | `songs_dir` | `data/songs` | 歌曲仓库（电脑上已下载的歌曲） |
 | `resolution` | `720` | 向歌曲源请求的清晰度 |
 | `strict_url_check` | `true` | 拒绝歌曲源返回的广告地址与文件名不符的地址，**不要关** |
-| `smb_enabled` | `true` | 是否随服务启动内置 SMB 共享（需 `impacket`） |
-| `smb_port` | `14450` | SMB 监听端口（445 需管理员且常被系统占用） |
-| `smb_share` | `SONGS` | SMB 共享名 |
-| `smb_root` | 同 `songs_dir` | SMB 共享目录 |
-| `smb_user` / `smb_password` | 空 | 留空为来宾可读；填了则要求 NTLMv2 登录 |
 
 环境变量：`KTV_LAN_DB`、`KTV_LAN_SONGS_DIR`、`KTV_LAN_PORT`、`KTV_RESOLUTION`、
 `KTV_MAC` / `KTV_SN`（设备身份，未配置时随机生成并保存到 `data/device.json`）、
@@ -100,7 +94,7 @@ python lan_server.py [--db muse.db] [--songs DIR] [--port 8787] [--no-strict-url
 | POST | `/api/lists/{id}/items` | 加歌：`{"file","title","singer"}`；同文件已在歌单内返回 409 |
 | DELETE | `/api/lists/{id}/items/{文件名}` | 从歌单移除一首 |
 | POST | `/api/lists/{id}/enqueue` | 整单推入点歌队列：`{ok, queued}` |
-| GET | `/api/admin/stats` | 后台概览：曲库、缓存数量与占用、下载中、队列、歌单、SMB 状态 |
+| GET | `/api/admin/stats` | 后台概览：曲库、缓存数量与占用、下载中、队列、歌单 |
 | GET | `/api/admin/cached` | 已缓存文件列表（含大小，按大小降序） |
 | POST | `/api/admin/cache-status` | 批量查缓存：`{"files":[…]} → {ok, cached:{文件名:大小}}`，只查当前结果页，避免整表下发 |
 | DELETE | `/api/cache/{文件名}` | 删除一首歌的本地缓存（电视再点会重新下载） |
@@ -118,24 +112,6 @@ python lan_server.py [--db muse.db] [--songs DIR] [--port 8787] [--no-strict-url
 歌单持久化在 `data/playlists.json`（原子落盘），点歌队列在 `data/queue.json`。
 
 > ⚠️ 后台没有登录，只适合可信家庭局域网。**不要把 8787 端口映射到公网**。
-
-## 内置 SMB 共享
-
-后端启动时会**同时**把歌曲目录以只读方式共享出去（默认端口 `14450`，共享名 `SONGS`，来宾可读），
-这样电视端既可以用 HTTP，也可以直接从 SMB 扫描到「已经下载好的歌曲」，不必等电脑端下载。
-
-```bash
-python lan_server.py --songs "D:/KTV"            # 同时启动 HTTP(8787) 与 SMB(14450)
-python lan_server.py --smb-root "D:/KTV" --smb-port 14450
-python lan_server.py --no-smb                    # 只跑 HTTP
-```
-
-需要 `pip install impacket`；没装时 SMB 自动跳过，曲库查询 / 下载 / HTTP 文件服务不受影响。
-端口用 14450 而不是 445：445 需要管理员权限且通常已被 Windows 系统 SMB 占用。
-
-电视端在「设置 → 局域网共享」填 `192.168.x.x` + 端口 `14450` + 共享名 `SONGS` 即可。
-
-> SMB 共享的是整个歌曲目录，**只放歌曲**，不要在里面留配置、脚本或隐私文件。
 
 访问限制（防浏览器里的网页跨站调用）：`Host` 必须是 IP 或 `localhost`；带 `Origin` 时来源主机也必须是 IP。
 文件名只接受曲库里的 `songs.filename`（字母数字开头，单段，带扩展名），杜绝路径穿越。

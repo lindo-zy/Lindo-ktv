@@ -120,8 +120,6 @@ class LanApp:
         self.songmeta = songmeta
         # ffmpeg 可执行文件路径（预览时长兜底探测用）；未探测到时为 None
         self.ffmpeg = ffmpeg
-        # 由 app.main 在启动内置 SMB 共享后挂上；未启用时为 None。
-        self.smb = None
 
     def info(self) -> dict:
         return {
@@ -137,7 +135,6 @@ class LanApp:
             "downloading": self.store.active(),
             "queue": self.queue.count(),
             "lists": len(self.playlists.summary()),
-            "smb": self.smb.info() if self.smb else None,
         }
 
 

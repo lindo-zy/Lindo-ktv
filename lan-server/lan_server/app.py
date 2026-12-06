@@ -11,7 +11,6 @@ from .discovery import DiscoveryResponder
 from .httpd import LanApp, LanHttpServer, local_ipv4_addresses
 from .playlists import Playlists
 from .queue import PlayQueue
-from .smbshare import SmbShare
 from .songmeta import SongMeta
 from .songsource import SongSource
 from .songstore import SongStore
@@ -42,7 +41,7 @@ def build_app(config: Config) -> "tuple[LanApp, SongStore]":
                   songmeta=store.songmeta, ffmpeg=store.ffmpeg), store
 
 
-def _print_banner(config: Config, app: LanApp, share: "SmbShare | None" = None) -> None:
+def _print_banner(config: Config, app: LanApp) -> None:
     catalog = app.catalog.info()
     print()
     print("麦动 KTV 局域网点歌服务已启动")
@@ -58,11 +57,6 @@ def _print_banner(config: Config, app: LanApp, share: "SmbShare | None" = None) 
         print("  曲库：不可用（%s）%s" % (catalog["path"], "： " + reason if reason != "找不到文件" else ""))
         print("        请用 --db 指定 muse.db 的路径，或把 muse.db 放到 lan-server 目录。")
     print("  歌曲仓库：%s" % app.store.songs_dir)
-    if share is not None and share.started:
-        print("  SMB 共享：\\\\%s\\%s  （端口 %d，只读）" % (addresses[0], share.share, share.port))
-        print("           电视端填这个地址，可直接扫描到已下载的歌曲，不必等 HTTP")
-    elif share is not None:
-        print("  SMB 共享：未启动（%s）" % share.error)
     print()
     print("  首次运行若弹出 Windows 防火墙提示，请勾选「专用网络」并允许，否则电视连不上。")
     print("  按 Ctrl+C 退出。")
@@ -103,20 +97,7 @@ def main(argv=None) -> int:
     except OSError as error:
         LOG.warning("UDP %d 端口无法监听，自动发现不可用（%s），电视端需要手动填写地址。", config.port, error)
 
-    share = None
-    if config.smb_enabled:
-        share = SmbShare(
-            str(config.smb_root or config.songs_dir),
-            config.smb_port,
-            share=config.smb_share,
-            user=config.smb_user,
-            password=config.smb_password,
-        )
-        if share.start():
-            LOG.info("SMB 共享已启动：\\\\0.0.0.0\\%s -> %s (%d)", share.share, share.root, share.port)
-        app.smb = share
-
-    _print_banner(config, app, share)
+    _print_banner(config, app)
     LOG.info("listening on 0.0.0.0:%d, discovery=%s", config.port, discovery.is_alive())
     try:
         server.serve_forever(poll_interval=0.5)
@@ -125,8 +106,6 @@ def main(argv=None) -> int:
     finally:
         server.server_close()
         discovery.stop()
-        if share is not None:
-            share.stop()
         store.stop()
         app.catalog.close()
     return 0

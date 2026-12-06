@@ -43,7 +43,7 @@ def valid_name(name: str) -> bool:
     """文件名是曲库 ``songs.filename`` 或共享里的「歌手+歌名.mp4」。
 
     只接受单段名字：不含路径分隔符、不以点开头、不含 ``..``，杜绝路径穿越；
-    其余字符（中文、``+``、空格等）放行，否则 SMB 歌曲既点不了歌也进不了歌单。
+    其余字符（中文、``+``、空格等）放行，否则 U 盘歌曲既点不了歌也进不了歌单。
     """
     if not name or len(name) > 200 or ".." in name or name.startswith("."):
         return False
