@@ -45,6 +45,8 @@ class Config:
     device_sn: str = DEFAULT_SN
     queue_path: Path = Path("data/queue.json")
     playlists_path: Path = Path("data/playlists.json")
+    # 缓存歌曲的显示元数据（改名映射 / 声道模式 / 转码标记），曲库只读所以单独存 JSON
+    song_meta_path: Path = Path("data/song_meta.json")
     # 内置 SMB 共享：电视端已有 SMB 取歌能力，共享「歌曲目录」后下载好的歌可直接被扫描到
     smb_enabled: bool = True
     smb_port: int = 14450
@@ -152,6 +154,7 @@ def load_config(argv: Optional[List[str]] = None) -> Config:
         device_sn=sn,
         queue_path=data_dir / "queue.json",
         playlists_path=data_dir / "playlists.json",
+        song_meta_path=data_dir / "song_meta.json",
         smb_enabled=smb_enabled,
         smb_port=int(smb_port_value) if smb_port_value else 14450,
         smb_share=str(_first(raw.get("smb_share"), "SONGS") or "SONGS"),

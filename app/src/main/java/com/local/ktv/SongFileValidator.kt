@@ -44,6 +44,11 @@ object SongFileValidator {
             return Result(false, reason = "file too small: ${file.length()}")
         }
         RandomAccessFile(file, "r").use { input ->
+            // 电脑端下载后会把 TS 转成 MP4 容器但保留 .ts 文件名（电视端按原名点歌）。
+            // 按内容识别：看到 ftyp 就当 MP4 放行，不再按后缀强求 MPEG-TS。
+            if (isMp4Container(input)) {
+                return Result(true, reason = "mp4 container")
+            }
             val syncOffset = findSyncOffset(input)
             if (syncOffset < 0) {
                 return if (requireTransportStream) Result(false, reason = "not an MPEG-TS file") else Result(true)
@@ -68,6 +73,15 @@ object SongFileValidator {
                 Result(true, durationMs)
             }
         }
+    }
+
+    /** MP4 容器探测：MP4 前 4 字节是 ftyp box 长度，紧跟着就是 "ftyp" 四个字符。 */
+    private fun isMp4Container(input: RandomAccessFile): Boolean {
+        val head = ByteArray(12)
+        input.seek(0)
+        if (input.read(head) < 12) return false
+        return head[4] == 'f'.code.toByte() && head[5] == 't'.code.toByte() &&
+            head[6] == 'y'.code.toByte() && head[7] == 'p'.code.toByte()
     }
 
     private fun findSyncOffset(input: RandomAccessFile): Long {

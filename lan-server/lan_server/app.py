@@ -12,6 +12,7 @@ from .httpd import LanApp, LanHttpServer, local_ipv4_addresses
 from .playlists import Playlists
 from .queue import PlayQueue
 from .smbshare import SmbShare
+from .songmeta import SongMeta
 from .songsource import SongSource
 from .songstore import SongStore
 
@@ -32,11 +33,13 @@ def build_app(config: Config) -> "tuple[LanApp, SongStore]":
         host=config.source,
         resolution=config.resolution,
     )
-    store = SongStore(str(config.songs_dir), source, strict_url_check=config.strict_url_check)
+    store = SongStore(str(config.songs_dir), source, strict_url_check=config.strict_url_check,
+                      songmeta=SongMeta(str(config.song_meta_path)))
     queue = PlayQueue(str(config.queue_path))
     playlists = Playlists(str(config.playlists_path))
     name = socket.gethostname().split(".")[0] or "PC"
-    return LanApp(config, catalog, store, queue, playlists, name, VERSION), store
+    return LanApp(config, catalog, store, queue, playlists, name, VERSION,
+                  songmeta=store.songmeta, ffmpeg=store.ffmpeg), store
 
 
 def _print_banner(config: Config, app: LanApp, share: "SmbShare | None" = None) -> None:

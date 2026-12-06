@@ -33,6 +33,26 @@ public final class SongFileValidatorTest {
         }
     }
 
+    @Test
+    public void acceptsMp4ContentWithTsExtension() throws IOException {
+        // 电脑端下载后转成 MP4 容器但保留 .ts 文件名：按内容识别应放行
+        File file = File.createTempFile("song-validator-mp4-", ".ts");
+        try {
+            byte[] ftyp = {0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'};
+            try (FileOutputStream output = new FileOutputStream(file)) {
+                output.write(ftyp);
+                byte[] chunk = new byte[1024 * 1024];
+                for (int i = 0; i < 7; i++) {
+                    output.write(chunk);
+                }
+            }
+            SongFileValidator.Result result = SongFileValidator.INSTANCE.inspect(file, true);
+            assertTrue("MP4 内容不应被按 TS 校验拒绝: " + result.getReason(), result.getValid());
+        } finally {
+            file.delete();
+        }
+    }
+
     private static File syntheticTransportStream(long durationMs) throws IOException {
         File file = File.createTempFile("song-validator-", ".ts");
         int packets = (int) ((6L * 1024L * 1024L) / 188L + 100L);

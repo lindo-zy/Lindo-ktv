@@ -7,6 +7,8 @@ import logging
 import os
 import re
 import socket
+import struct
+import subprocess
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -105,7 +107,8 @@ class LanApp:
     """处理器与服务内部对象的连接点。"""
 
     def __init__(self, config, catalog: Catalog, store: SongStore, queue,
-                 playlists: Playlists, name: str, version: str) -> None:
+                 playlists: Playlists, name: str, version: str,
+                 songmeta=None, ffmpeg: "str | None" = None) -> None:
         self.config = config
         self.catalog = catalog
         self.store = store
@@ -113,6 +116,10 @@ class LanApp:
         self.playlists = playlists
         self.name = name
         self.version = version
+        # 缓存歌曲的显示元数据（改名/声道/转码标记）；测试或未启用时为 None
+        self.songmeta = songmeta
+        # ffmpeg 可执行文件路径（预览时长兜底探测用）；未探测到时为 None
+        self.ffmpeg = ffmpeg
         # 由 app.main 在启动内置 SMB 共享后挂上；未启用时为 None。
         self.smb = None
 
@@ -136,6 +143,7 @@ class LanApp:
 
 STATUS_PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>麦动 KTV 局域网点歌服务</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 body{font-family:system-ui,"Microsoft YaHei",sans-serif;background:#17052f;color:#eee;margin:0;padding:24px}
 h1{font-size:22px;margin:0 0 4px} .muted{color:#b9a8d6;font-size:14px}
@@ -144,9 +152,13 @@ table{border-collapse:collapse;width:100%} td,th{padding:6px 10px;text-align:lef
 .bar{background:#39215f;border-radius:8px;height:10px;width:180px;display:inline-block;vertical-align:middle}
 .bar i{display:block;height:10px;border-radius:8px;background:#9c4dff}
 code{background:rgba(0,0,0,.35);padding:2px 6px;border-radius:4px}
+.admin-link{display:inline-block;margin-top:14px;padding:10px 18px;border-radius:9px;
+background:#8b5cf6;color:#fff;text-decoration:none;font-size:15px}
+.admin-link:hover{background:#7c3aed}
 </style></head><body>
 <h1>麦动 KTV 局域网点歌服务</h1>
 <div class="muted">电视端：设置 → 局域网点歌 → 开启 → 搜索电脑上的服务。</div>
+<a class="admin-link" href="/admin">管理后台（下载管理 / 曲库 / 状态）→</a>
 <div class="card" id="info">加载中…</div>
 <script>
 function esc(v){return String(v==null?'':v).replace(/[&<>"]/g,function(c){return({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c];});}
@@ -336,7 +348,13 @@ class LanRequestHandler(BaseHTTPRequestHandler):
         if not self._client_allowed():
             return self._error(403, "BAD_ORIGIN", "请求来源无效")
         app = self.app
-        if method in ("GET", "HEAD") and path in ("/", "/index.html"):
+        if method in ("GET", "HEAD") and path in ("/", "/index.html", "/admin", "/admin/"):
+            return self._send_bytes(
+                ADMIN_PAGE.encode("utf-8"), 200, "text/html; charset=utf-8",
+                {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                                            "script-src 'unsafe-inline'; connect-src 'self'; media-src 'self'"},
+            )
+        if method in ("GET", "HEAD") and path == "/status":
             return self._send_bytes(
                 STATUS_PAGE.encode("utf-8"), 200, "text/html; charset=utf-8",
                 {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
@@ -345,12 +363,6 @@ class LanRequestHandler(BaseHTTPRequestHandler):
         if method in ("GET", "HEAD") and path == "/pick":
             return self._send_bytes(
                 PICK_PAGE.encode("utf-8"), 200, "text/html; charset=utf-8",
-                {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
-                                            "script-src 'unsafe-inline'; connect-src 'self'"},
-            )
-        if method in ("GET", "HEAD") and path in ("/admin", "/admin/"):
-            return self._send_bytes(
-                ADMIN_PAGE.encode("utf-8"), 200, "text/html; charset=utf-8",
                 {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
                                             "script-src 'unsafe-inline'; connect-src 'self'"},
             )
@@ -396,6 +408,10 @@ class LanRequestHandler(BaseHTTPRequestHandler):
             return self._admin_cached()
         if path == "/api/admin/cache-status" and method == "POST":
             return self._admin_cache_status()
+        if path == "/api/admin/song/rename" and method == "POST":
+            return self._rename_song()
+        if path == "/api/admin/song/channel" and method == "POST":
+            return self._set_channel()
         if path.startswith("/api/cache/") and method == "DELETE":
             return self._delete_cache(path[len("/api/cache/"):])
         if path == "/api/lists" or path.startswith("/api/lists/"):
@@ -466,11 +482,174 @@ class LanRequestHandler(BaseHTTPRequestHandler):
         payload["queue_items"] = app.queue.list()
         self._send_json(payload)
 
+    def _catalog_meta_for(self, files: list) -> dict:
+        """按文件名批量查曲库元数据（歌名/歌手），改过名的沿映射回溯原名再查。
+
+        返回 {当前文件名: {"name": 歌名, "singer": 歌手}}；曲库不可用或查不到时为 {}。
+        """
+        if not files or not self.app.catalog.available():
+            return {}
+        origins = {}
+        if self.app.songmeta:
+            origins = self.app.songmeta.origins(files)
+        names = sorted({origins.get(name, name) for name in files})
+        result = {}
+        try:
+            for start in range(0, len(names), 500):
+                chunk = names[start:start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                columns, rows = self.app.catalog.query(
+                    "SELECT s.filename AS filename, s.name AS name, "
+                    "group_concat(sg.name, '、') AS singer "
+                    "FROM songs s "
+                    "LEFT JOIN song_singer_relations ssr ON ssr.song_id = s.id AND ssr.deleted_at IS NULL "
+                    "LEFT JOIN singers sg ON sg.id = ssr.singer_id AND sg.deleted_at IS NULL "
+                    "WHERE s.deleted_at IS NULL AND s.filename IN (%s) GROUP BY s.id" % placeholders,
+                    chunk,
+                )
+                if columns[:2] != ["filename", "name"]:
+                    return {}
+                for row in rows:
+                    if not row or not row[0]:
+                        continue
+                    result[row[0]] = {"name": row[1] or "", "singer": row[2] or ""}
+        except Exception:
+            return {}
+        # 映射回当前文件名：改过名的用曲库原名的结果
+        return {name: result[origins.get(name, name)]
+                for name in files if result.get(origins.get(name, name))}
+
+    # 卡片时长的纯解析缓存（文件名 -> 毫秒）；进程内有效，重启重算
+    _DURATION_CACHE: dict = {}
+
+    def _mp4_duration_ms(self, path: str) -> int:
+        """零依赖解析 MP4 的 mvhd box 拿时长（毫秒）；解析失败返回 0。"""
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read(4096)
+        except OSError:
+            return 0
+        index = data.find(b"mvhd")
+        if index < 0 or index + 28 > len(data):
+            return 0
+        try:
+            version = data[index + 4]
+            if version == 1:
+                timescale = int.from_bytes(data[index + 24:index + 28], "big")
+                duration = int.from_bytes(data[index + 28:index + 36], "big")
+            else:
+                timescale = int.from_bytes(data[index + 16:index + 20], "big")
+                duration = int.from_bytes(data[index + 20:index + 24], "big")
+            if timescale <= 0 or duration <= 0:
+                return 0
+            return int(duration * 1000 / timescale)
+        except (ValueError, struct.error):
+            return 0
+
+    def _ffprobe_duration_ms(self, path: str) -> int:
+        """MP4 解析失败时用 ffprobe 兜底（MKV 等其它容器）；没有 ffprobe 返回 0。"""
+        if not self.app.ffmpeg:
+            return 0
+        ffprobe = os.path.join(os.path.dirname(self.app.ffmpeg),
+                               "ffprobe.exe" if os.name == "nt" else "ffprobe")
+        if not os.path.isfile(ffprobe):
+            return 0
+        try:
+            completed = subprocess.run(
+                [ffprobe, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=nw=1:nk=1", path],
+                capture_output=True, text=True, timeout=20,
+            )
+            seconds = float(completed.stdout.strip().splitlines()[0])
+            return int(seconds * 1000) if seconds > 0 else 0
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+            return 0
+
+    def _duration_of(self, name: str) -> int:
+        cached = self._DURATION_CACHE.get(name)
+        if cached is not None:
+            return cached
+        path = self.app.store.path_for(name)
+        value = self._mp4_duration_ms(path) if os.path.isfile(path) else 0
+        if value == 0:
+            value = self._ffprobe_duration_ms(path)
+        self._DURATION_CACHE[name] = value
+        return value
+
     def _admin_cached(self) -> None:
-        rows = [{"file": name, "size": self._song_size(name)}
-                for name in self.app.store.cached_names()]
-        rows.sort(key=lambda row: row["size"], reverse=True)
+        names = self.app.store.cached_names()
+        meta = self._catalog_meta_for(names)
+        channels = self.app.songmeta.channels() if self.app.songmeta else {}
+        converted = self.app.songmeta.converted_set() if self.app.songmeta else set()
+        rows = []
+        for name in names:
+            info = meta.get(name, {})
+            display = info.get("name") or os.path.splitext(name)[0]
+            path = self.app.store.path_for(name)
+            try:
+                mtime = os.path.getmtime(path) if os.path.isfile(path) else 0
+            except OSError:
+                mtime = 0
+            rows.append({
+                "file": name,
+                "size": self._song_size(name),
+                "mtime": int(mtime * 1000),
+                "duration": self._duration_of(name),
+                "name": display,
+                "singer": info.get("singer", ""),
+                "channel": channels.get(name, "自动"),
+                "converted": name in converted,
+                "renamed": bool(self.app.songmeta and self.app.songmeta.origin_of(name) != name),
+            })
+        # 最新下载（文件修改时间）排最前
+        rows.sort(key=lambda row: (row["mtime"], row["file"]), reverse=True)
         self._send_json({"ok": True, "files": rows})
+
+    _VALID_CHANNELS = ("自动", "左伴右原", "右伴左原", "全声道")
+
+    def _rename_song(self) -> None:
+        """给已缓存歌曲改名：真正重命名磁盘文件（曲库只读，不动 songs 表）。"""
+        payload = self._read_json_object()
+        if payload is None:
+            return
+        old = str(payload.get("file") or "").strip()
+        new = str(payload.get("name") or "").strip()
+        if not valid_name(old) or not valid_name(new):
+            return self._error(400, "BAD_FILE_NAME", "新旧文件名不合法")
+        if old == new:
+            return self._send_json({"ok": True, "file": new, "unchanged": True})
+        app = self.app
+        old_path = app.store.path_for(old)
+        new_path = app.store.path_for(new)
+        if not os.path.isfile(old_path):
+            return self._error(404, "NOT_FOUND", "没有这首歌的缓存")
+        if os.path.exists(new_path):
+            return self._error(409, "ALREADY_EXISTS", "新文件名已存在")
+        try:
+            os.rename(old_path, new_path)
+        except OSError as error:
+            return self._error(500, "RENAME_FAILED", "改名失败：%s" % error)
+        if app.songmeta:
+            app.songmeta.record_rename(new, old)
+        self._DURATION_CACHE.pop(old, None)  # 新名下次访问时按需重算（内容没变，时长其实相同）
+        LOG.info("renamed %s -> %s", old, new)
+        self._send_json({"ok": True, "file": new, "origin": old})
+
+    def _set_channel(self) -> None:
+        """保存卡片上选的声道模式（自动/左伴右原/右伴左原/全声道）。"""
+        payload = self._read_json_object()
+        if payload is None:
+            return
+        name = str(payload.get("file") or "").strip()
+        mode = str(payload.get("channel") or "").strip()
+        if not valid_name(name):
+            return self._error(400, "BAD_FILE_NAME", "文件名不合法")
+        if mode not in self._VALID_CHANNELS:
+            return self._error(400, "BAD_CHANNEL", "声道模式不合法")
+        if not self.app.songmeta:
+            return self._error(503, "NO_META_STORE", "元数据存储不可用")
+        self.app.songmeta.set_channel(name, mode)
+        self._send_json({"ok": True, "file": name, "channel": mode})
 
     def _admin_cache_status(self) -> None:
         """批量查「这些歌缓存了没有」，只查当前搜索结果那一页，避免整表下发。"""
@@ -500,6 +679,9 @@ class LanRequestHandler(BaseHTTPRequestHandler):
             os.remove(path)
         except OSError as error:
             return self._error(500, "DELETE_FAILED", "删除失败：%s" % error)
+        if self.app.songmeta:
+            self.app.songmeta.remove(name)
+        self._DURATION_CACHE.pop(name, None)
         for suffix in (".part", ".decrypted"):
             leftover = path + suffix
             if os.path.isfile(leftover):
@@ -598,6 +780,10 @@ class LanRequestHandler(BaseHTTPRequestHandler):
         start, end = byte_range if byte_range else (0, size - 1)
         length = end - start + 1 if size > 0 else 0
         content_type = CONTENT_TYPES.get(os.path.splitext(name)[1].lower(), "application/octet-stream")
+        # 下载后已转成 MP4 容器的文件（仍保留 .ts 名）：按真实内容给 MIME，浏览器 <video> 才能播
+        if (content_type == "video/mp2t" and self.app.songmeta
+                and self.app.songmeta.is_converted(name)):
+            content_type = "video/mp4"
         extra = {"Accept-Ranges": "bytes"}
         if byte_range:
             extra["Content-Range"] = "bytes %d-%d/%d" % (start, end, size)

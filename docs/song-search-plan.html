@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>混合搜索方案 · 无电脑端也能搜歌</title>
+<style>
+:root{--bg:#140a26;--panel:#1f1138;--panel2:#251442;--fg:#f2ecff;--muted:#a99bc9;--line:#3f2568;--purple:#8b5cf6;--teal:#2dd4bf;--amber:#fbbf24;--green:#34d399;--red:#f87171}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 600px at 20% -10%,#2a1750 0,var(--bg) 55%) no-repeat,var(--bg);color:var(--fg);font-family:system-ui,"Microsoft YaHei",sans-serif;line-height:1.7}
+.wrap{max-width:960px;margin:0 auto;padding:44px 24px 72px}
+h1{font-size:26px;margin:0 0 6px;letter-spacing:.5px}
+.sub{color:var(--muted);font-size:14px;margin-bottom:30px}
+h2{font-size:18px;margin:38px 0 12px;padding-left:12px;border-left:4px solid var(--purple)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 20px;margin:14px 0}
+.tag{display:inline-block;font-size:12px;padding:2px 10px;border-radius:999px;margin-right:8px}
+.t-red{background:rgba(248,113,113,.15);color:#fca5a5}
+.t-green{background:rgba(52,211,153,.15);color:#6ee7b7}
+.t-amber{background:rgba(251,191,36,.16);color:#fcd34d}
+.t-purple{background:rgba(139,92,246,.2);color:#c4b5fd}
+.t-teal{background:rgba(45,212,191,.16);color:#5eead4}
+code{background:#28143f;padding:1px 6px;border-radius:5px;font-size:13px;color:#e9d5ff;font-family:ui-monospace,Consolas,monospace}
+table{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500}
+ul{margin:8px 0;padding-left:22px}li{margin:6px 0}
+.svgbox{background:var(--panel2);border:1px solid var(--line);border-radius:16px;padding:10px 8px;margin:14px 0}
+.note{color:var(--muted);font-size:13px}
+.pill{display:inline-block;background:#28143f;border:1px solid var(--line);border-radius:8px;padding:2px 8px;font-size:12px;color:var(--muted);margin:2px 4px 2px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>无电脑端也能搜歌 · 三层混合搜索方案</h1>
+<div class="sub">问题：没启动电脑端 → 歌名搜索直接 <code>awaitCatalog()</code> 返回 → 搜不到任何歌（即使 U 盘 / SMB 上有歌）</div>
+
+<h2>一、根因</h2>
+<div class="card">
+<p><code>performSearch()</code> → <code>browseMode="search"</code> → <code>loadBrowsePage()</code></p>
+<p><code>loadBrowsePage()</code> 第一行：</p>
+<p><code>if (!catalog.isAvailable()) { awaitCatalog(); return }</code></p>
+<p>电脑端不在 → 直接「等待重试」并 <b style="color:#fca5a5">return</b>，<b>根本不遍历本地</b>。U 盘 / SMB 的歌全被跳过。</p>
+</div>
+
+<h2>二、三个来源 · 搜索合并、取歌按序</h2>
+<div class="svgbox">
+<svg viewBox="0 0 900 210" width="100%" xmlns="http://www.w3.org/2000/svg">
+  <text x="24" y="28" fill="#f2ecff" font-size="16" font-weight="500">本地两源合并成「本地索引」；电脑端是「远程曲库」</text>
+  <rect x="24" y="52" width="200" height="76" rx="12" fill="#1f1138" stroke="#2dd4bf" stroke-width="1"/>
+  <text x="124" y="80" text-anchor="middle" fill="#5eead4" font-size="15" font-weight="500">L1 · U 盘</text>
+  <text x="124" y="102" text-anchor="middle" fill="#a99bc9" font-size="12">原地播放，不占空间</text>
+  <rect x="260" y="52" width="200" height="76" rx="12" fill="#1f1138" stroke="#8b5cf6" stroke-width="1"/>
+  <text x="360" y="80" text-anchor="middle" fill="#c4b5fd" font-size="15" font-weight="500">L2 · SMB 共享</text>
+  <text x="360" y="102" text-anchor="middle" fill="#a99bc9" font-size="12">代理拉取后播放</text>
+  <rect x="496" y="52" width="200" height="76" rx="12" fill="#1f1138" stroke="#fbbf24" stroke-width="1"/>
+  <text x="596" y="80" text-anchor="middle" fill="#fcd34d" font-size="15" font-weight="500">L3 · 电脑端曲库</text>
+  <text x="596" y="102" text-anchor="middle" fill="#a99bc9" font-size="12">prepare 后就绪再拉</text>
+  <text x="740" y="78" fill="#a99bc9" font-size="12">点歌取数顺序</text>
+  <text x="740" y="98" fill="#5eead4" font-size="13" font-weight="500">L1 → L2 → L3</text>
+  <text x="740" y="118" fill="#a99bc9" font-size="12">本地有就不碰远程</text>
+  <line x1="226" y1="90" x2="258" y2="90" stroke="#5b447f" stroke-width="1.5" marker-end="url(#a)"/>
+  <line x1="462" y1="90" x2="494" y2="90" stroke="#5b447f" stroke-width="1.5" marker-end="url(#a)"/>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M2 1L8 5L2 9" fill="none" stroke="#8b5cf6" stroke-width="1.5"/></marker></defs>
+  <text x="24" y="168" fill="#a99bc9" font-size="13">搜索：L1 + L2（即 allSongs：U 盘扫描 + SMB 索引）→ 本地结果；L3 仅在本地无结果时兜底。</text>
+  <text x="24" y="190" fill="#a99bc9" font-size="13">点歌：按 L1 → L2 → L3 取文件；U 盘原地播、SMB 经代理、电脑端 prepare。</text>
+</svg>
+</div>
+
+<h2>三、搜索决策</h2>
+<div class="svgbox">
+<svg viewBox="0 0 900 400" width="100%" xmlns="http://www.w3.org/2000/svg">
+  <rect x="360" y="16" width="180" height="46" rx="10" fill="#28143f" stroke="#8b5cf6" stroke-width="1"/>
+  <text x="450" y="44" text-anchor="middle" fill="#f2ecff" font-size="14" font-weight="500">输入关键字（搜歌名/歌手/拼音）</text>
+  <line x1="450" y1="62" x2="450" y2="92" stroke="#5b447f" stroke-width="1.5" marker-end="url(#b)"/>
+  <polygon points="450,92 610,142 450,192 290,142" fill="#1f1138" stroke="#2dd4bf" stroke-width="1"/>
+  <text x="450" y="142" text-anchor="middle" fill="#5eead4" font-size="14" font-weight="500">本地索引有匹配？</text>
+  <text x="450" y="162" text-anchor="middle" fill="#a99bc9" font-size="11">U 盘 + SMB（allSongs）</text>
+  <line x1="610" y1="142" x2="690" y2="142" stroke="#34d399" stroke-width="1.5" marker-end="url(#g)"/>
+  <text x="628" y="134" fill="#6ee7b7" font-size="12">有</text>
+  <rect x="700" y="118" width="180" height="48" rx="10" fill="#122a22" stroke="#34d399" stroke-width="1"/>
+  <text x="790" y="146" text-anchor="middle" fill="#6ee7b7" font-size="13" font-weight="500">立即显示（本地/共享）</text>
+  <line x1="450" y1="192" x2="450" y2="238" stroke="#5b447f" stroke-width="1.5" marker-end="url(#b)"/>
+  <text x="462" y="218" fill="#a99bc9" font-size="12">无</text>
+  <polygon points="450,238 610,288 450,338 290,288" fill="#1f1138" stroke="#fbbf24" stroke-width="1"/>
+  <text x="450" y="288" text-anchor="middle" fill="#fcd34d" font-size="14" font-weight="500">电脑端可用？</text>
+  <line x1="610" y1="288" x2="690" y2="288" stroke="#34d399" stroke-width="1.5" marker-end="url(#g)"/>
+  <text x="628" y="280" fill="#6ee7b7" font-size="12">是</text>
+  <rect x="700" y="264" width="180" height="48" rx="10" fill="#28143f" stroke="#fbbf24" stroke-width="1"/>
+  <text x="790" y="292" text-anchor="middle" fill="#fcd34d" font-size="13" font-weight="500">查电脑曲库 · 去重追加</text>
+  <line x1="290" y1="288" x2="210" y2="288" stroke="#f87171" stroke-width="1.5" marker-end="url(#r)"/>
+  <text x="240" y="280" fill="#fca5a5" font-size="12">否</text>
+  <rect x="30" y="264" width="180" height="48" rx="10" fill="#2a1418" stroke="#f87171" stroke-width="1"/>
+  <text x="120" y="292" text-anchor="middle" fill="#fca5a5" font-size="13" font-weight="500">结束：仅本地 / 空结果</text>
+  <defs>
+    <marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M2 1L8 5L2 9" fill="none" stroke="#8b5cf6" stroke-width="1.5"/></marker>
+    <marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M2 1L8 5L2 9" fill="none" stroke="#34d399" stroke-width="1.5"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M2 1L8 5L2 9" fill="none" stroke="#f87171" stroke-width="1.5"/></marker>
+  </defs>
+  <text x="450" y="382" text-anchor="middle" fill="#a99bc9" font-size="12">关键：本地匹配先出结果，不被电脑端连接状态阻塞</text>
+</svg>
+</div>
+
+<h2>四、混合结果长什么样</h2>
+<div class="card">
+  <div><span class="tag t-teal">U盘</span> 大地 · Beyond <span class="note">— 点歌直接原地播放</span></div>
+  <div><span class="tag t-purple">SMB</span> 回家 · A-Lin <span class="note">— 点歌经代理拉取</span></div>
+  <div><span class="tag t-amber">曲库</span> 光辉岁月 · Beyond <span class="note">— 本地没有，点歌让电脑 prepare</span></div>
+  <p class="note">本地命中置顶；电脑端结果追加并去重（同 <code>filename</code> 或同名同歌手）。</p>
+</div>
+
+<h2>五、代码改动</h2>
+<table>
+  <tr><th>位置</th><th>改动</th></tr>
+  <tr><td><code>loadBrowsePage()</code></td><td>电脑端不可用时<b>不再 awaitCatalog 直接返回</b>；对本地类 browseMode（search/hot/local）回退到 <code>allSongs</code> 本地分页。</td></tr>
+  <tr><td><code>performSearch()</code></td><td>歌名搜索：先本地匹配即时显示；电脑端可用时后台查曲库并追加去重。</td></tr>
+  <tr><td><code>filterSongs()</code></td><td>始终遍历 <code>allSongs</code>（已含 U 盘 + SMB），不因 catalog 可用而跳过本地。</td></tr>
+  <tr><td>新增 <code>searchMerged()</code></td><td>统一入口：本地结果 + 远程结果，带来源标记，分页。</td></tr>
+  <tr><td>点歌路由</td><td>保持现状：U 盘 → SMB → 电脑端（已实现）。</td></tr>
+</table>
+
+<h2>六、收益</h2>
+<ul>
+  <li><span class="tag t-green">断网可用</span> 没启动电脑端也能搜 U 盘 / SMB，点歌直接播。</li>
+  <li><span class="tag t-green">结果更全</span> 有电脑端时本地 + 远程合并，本地优先。</li>
+  <li><span class="tag t-green">不浪费</span> 本地有就不查远程，省电脑端请求。</li>
+  <li><span class="tag t-green">不阻塞</span> 本地结果先出，不被「连接中」卡住。</li>
+</ul>
+<p class="note" style="margin-top:24px">对应现状代码：<code>MainActivity.kt</code> · <code>loadBrowsePage(10287)</code> · <code>performSearch(10246)</code> · <code>filterSongs(4996)</code></p>
+</div>
+</body>
+</html>

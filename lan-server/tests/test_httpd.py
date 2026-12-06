@@ -112,11 +112,18 @@ class HttpApiTest(unittest.TestCase):
         self.assertEqual(payload["songs_cached"], 1)
 
     def test_status_page(self) -> None:
-        status, headers, body = self.request("GET", "/")
+        status, headers, body = self.request("GET", "/status")
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers["content-type"])
         self.assertIn("局域网点歌服务".encode("utf-8"), body)
         self.assertIn("default-src 'none'", headers["content-security-policy"])
+
+    def test_root_serves_admin_page(self) -> None:
+        status, headers, body = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", headers["content-type"])
+        self.assertIn("麦动 KTV 后台".encode("utf-8"), body)
+        self.assertIn("media-src 'self'", headers["content-security-policy"])
 
     def test_catalog_query(self) -> None:
         status, _, body = self.request("POST", "/api/catalog/query",

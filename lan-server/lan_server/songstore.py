@@ -16,6 +16,7 @@ import urllib.request
 from typing import Callable, Optional
 
 from . import songvalidate, tsdecrypt
+from .ffmpeg_util import find_ffmpeg, ts_to_mp4
 from .songsource import SongSource, SongSourceError, UrlRejectedError, check_media_url
 
 LOG = logging.getLogger("lan_server.songstore")
@@ -35,7 +36,7 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
 # 共享目录里的歌是「歌手+歌名.mp4」这类中文名，不能再用纯 ASCII 白名单；
 # 改成黑名单：只拦路径分隔符、Windows 非法字符、控制字符与路径穿越。
 _INVALID_NAME_CHARS = set('/\\:*?"<>|')
-_TEMP_SUFFIXES = (".download", ".decrypted")
+_TEMP_SUFFIXES = (".download", ".decrypted", ".mp4tmp")
 
 
 def valid_name(name: str) -> bool:
@@ -109,6 +110,9 @@ class SongStore:
         sleep: Callable[[float], None] = time.sleep,
         decryptor: Callable[[str, str], bool] = tsdecrypt.decrypt_file,
         inspector: Callable[[str, bool], songvalidate.Inspection] = songvalidate.inspect,
+        ffmpeg: Optional[str] = None,
+        converter: Callable[[str, str, str], "tuple[bool, str]"] = ts_to_mp4,
+        songmeta=None,
     ) -> None:
         self.songs_dir = os.path.abspath(songs_dir)
         self.source = source
@@ -117,6 +121,10 @@ class SongStore:
         self._sleep = sleep
         self._decrypt = decryptor
         self._inspect = inspector
+        # 下载后自动把 TS 转成 MP4 容器（可选依赖：没装 ffmpeg 时保持原 TS 落盘）
+        self.ffmpeg = ffmpeg if ffmpeg is not None else find_ffmpeg()
+        self._converter = converter
+        self.songmeta = songmeta
         self._lock = threading.RLock()
         self._wakeup = threading.Condition(self._lock)
         self._queue: collections.deque = collections.deque()
@@ -337,6 +345,19 @@ class SongStore:
                     if inspection.duration_ms is not None:
                         raise _SongFailed("服务器只返回了试听片段（%d 秒）" % (inspection.duration_ms // 1000))
                     raise _SongFailed("不是有效的歌曲视频（%s）" % inspection.reason)
+                # 下载后自动转 MP4：TS → MP4 容器（保留 .ts 文件名，电视端按原名点歌不受影响）。
+                # 转码失败不丢歌：清掉半成品，保留原始 TS 内容照常落盘。
+                if self.ffmpeg and songvalidate.requires_transport_stream(name):
+                    mp4_tmp = final + ".mp4tmp"
+                    ok, how = self._converter(part, mp4_tmp, self.ffmpeg)
+                    if ok and os.path.isfile(mp4_tmp) and os.path.getsize(mp4_tmp) > 0:
+                        os.replace(mp4_tmp, final)
+                        if self.songmeta is not None:
+                            self.songmeta.mark_converted(name)
+                        LOG.info("converted %s to mp4 via %s", name, how)
+                    else:
+                        self._remove(mp4_tmp)
+                        LOG.warning("convert failed for %s (%s); keeping original TS", name, how)
                 os.replace(part, final)
                 size = os.path.getsize(final)
                 with self._lock:
