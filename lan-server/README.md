@@ -1,6 +1,6 @@
-# 麦动 KTV 局域网点歌服务（lan-server）
+# 灵动 KTV 局域网点歌服务（lan-server）
 
-跑在局域网里一台电脑（Windows / Linux / macOS）上的小服务。电视上的麦动 KTV App 连上它之后：
+跑在局域网里一台电脑（Windows / Linux / macOS）上的小服务。电视上的灵动 KTV App 连上它之后：
 
 - **曲库查询**走电脑上的 `muse.db`（71 万首），电视不需要再下载 1GB 的曲库；
 - **点歌**时如果电脑上还没有这首歌，由电脑去歌曲源取址、下载、解密、校验，存进歌曲仓库；
@@ -22,7 +22,7 @@
 3. 双击 `start.bat`（或在本目录执行 `python lan_server.py`）。
 
 ```
-麦动 KTV 局域网点歌服务已启动
+灵动 KTV 局域网点歌服务已启动
   电视端地址：http://192.168.31.105:8787
   电视端操作：设置 → 局域网点歌 → 搜索电脑上的服务（搜不到就选「服务地址」手动填）
   曲库：可用，710978 首歌曲  (D:\github\Lindo-ktv\muse.db)
@@ -151,7 +151,7 @@ python lan_server.py --no-smb                    # 只跑 HTTP
 **电视搜不到电脑**
 - 确认两者在同一网段、路由器没有开「AP 隔离」；电脑的防火墙已放行（专用网络）。
 - 手动放行端口（管理员 PowerShell）：
-  `New-NetFirewallRule -DisplayName "麦动KTV局域网点歌" -Direction Inbound -Protocol TCP,UDP -LocalPort 8787 -Action Allow -Profile Private,Domain`
+  `New-NetFirewallRule -DisplayName "灵动KTV局域网点歌" -Direction Inbound -Protocol TCP,UDP -LocalPort 8787 -Action Allow -Profile Private,Domain`
 - 路由器不转发广播时，在电视端选「手动输入地址」，填启动窗口里的「电视端地址」。
 - 启动窗口列出多个地址时（装了虚拟网卡 / 代理软件），用排在第一个的那个。
 

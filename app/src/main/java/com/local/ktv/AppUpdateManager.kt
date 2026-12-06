@@ -49,7 +49,7 @@ object AppUpdateManager {
                 if (version.isBlank() || apkUrl.isBlank() || compareVersions(version, currentVersion) <= 0) null
                 else Release(
                     version = version,
-                    title = root.optString("name").ifBlank { "麦动 KTV $version" },
+                    title = root.optString("name").ifBlank { "灵动 KTV $version" },
                     notes = root.optString("body"),
                     apkUrl = apkUrl,
                     apkName = apkName,

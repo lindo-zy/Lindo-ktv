@@ -497,7 +497,7 @@ class MainActivity : AppCompatActivity() {
     private var recordEnabled = true
     private var scoreEnabled = true
     private var marqueeEnabled = true
-    private var marqueeText: String? = "欢迎使用麦动"
+    private var marqueeText: String? = "欢迎使用灵动"
     private var playWhileDownloading = false
     private var clearDownloadsOnBoot = false
     private var autoFullscreenSeconds = 30
@@ -1039,7 +1039,7 @@ class MainActivity : AppCompatActivity() {
         nav!!.setPadding(dp(10), dp(10), dp(10), dp(10))
         navScroll.addView(nav, FrameLayout.LayoutParams(-1, -2))
 
-        val brand = label("麦动", 26, GOLD)
+        val brand = label("灵动", 26, GOLD)
         brand.setGravity(Gravity.CENTER)
         nav!!.addView(brand, LinearLayout.LayoutParams(-1, dp(64)))
         // 导航项(图标 + 文字),选中态由 selectNav() 维护
@@ -2015,7 +2015,7 @@ class MainActivity : AppCompatActivity() {
     private fun showExitDialog() {
         AlertDialog.Builder(this)
             .setTitle("退出确认")
-            .setMessage("确定要退出麦动吗?")
+            .setMessage("确定要退出灵动吗?")
             .setPositiveButton(
                 "确定退出",
                 DialogInterface.OnClickListener { d: DialogInterface?, w: Int -> finish() })
@@ -2164,7 +2164,7 @@ class MainActivity : AppCompatActivity() {
                 // 跑马灯
                 addSettingsTitle(content, "跑马灯")
                 addSettingsItem(content, "跑马灯状态", "关", null)
-                addSettingsItem(content, "跑马灯内容", "麦动 欢迎光临", null)
+                addSettingsItem(content, "跑马灯内容", "灵动 欢迎光临", null)
                 addSettingsItem(content, "滚动速度", "正常", null)
             }
 
@@ -2179,7 +2179,7 @@ class MainActivity : AppCompatActivity() {
             7 -> {
                 // 关于
                 addSettingsTitle(content, "关于")
-                addSettingsItem(content, "应用名称", "麦动", null)
+                addSettingsItem(content, "应用名称", "灵动KTV", null)
                 addSettingsItem(content, "框架来源", "杨家三郎/麦动KTV", null)
                 addSettingsItem(content, "内核", "由 DSH 重构数据库源", null)
                 addSettingsItem(content, "版本号", BuildConfig.VERSION_NAME, null)
@@ -4604,7 +4604,7 @@ class MainActivity : AppCompatActivity() {
                 "保存",
                 DialogInterface.OnClickListener { d: DialogInterface?, w: Int ->
                     marqueeText = input.getText().toString().trim { it <= ' ' }
-                    if (marqueeText!!.isEmpty()) marqueeText = "欢迎使用麦动"
+                    if (marqueeText!!.isEmpty()) marqueeText = "欢迎使用灵动"
                     saveState()
                     toast("跑马灯已保存")
                 })
@@ -9690,7 +9690,7 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("未连接到电脑端曲库")
             .setMessage(
-                "曲库由局域网内电脑上的「麦动KTV局域网点歌服务」提供，电视端不再保存曲库。\n\n" +
+                "曲库由局域网内电脑上的「灵动KTV局域网点歌服务」提供，电视端不再保存曲库。\n\n" +
                     "1. 在电脑上进入 lan-server 目录，双击 start.bat\n" +
                     "2. 确认电视与电脑在同一个局域网\n" +
                     "3. 电脑首次运行时，在防火墙提示里勾选「专用网络」并允许\n" +
@@ -10402,7 +10402,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAboutDialog() {
         AlertDialog.Builder(this)
-            .setTitle("关于麦动")
+            .setTitle("关于灵动")
             .setMessage(
                 "框架来源：杨家三郎/麦动KTV\n" +
                     "由 DSH 重构数据库源\n" +

@@ -7,7 +7,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * 麦动 KTV 的存储命名空间。
+ * 灵动 KTV 的存储命名空间（目录名 MaidongKTV 沿用历史命名，保证老用户升级后数据不丢）。
  *
  * ⚠️ **历史实现把根目录写死成 `/storage/emulated/0/MaidongKTV`**，在部分定制 TV 盒子
  * （极米 H1S / GMUI2.0 / Android 5.1.1 = API 22）上该路径不可写：`ensureDirectories()`

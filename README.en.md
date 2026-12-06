@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="app/src/main/res/drawable-nodpi/ktv_logo.png" width="140" alt="Maidong KTV Logo">
+  <img src="app/src/main/res/drawable-nodpi/ktv_logo.png" width="140" alt="Lindo KTV Logo">
 </p>
 
-<h1 align="center">Maidong KTV</h1>
+<h1 align="center">Lindo KTV</h1>
 
 <p align="center">A local karaoke application for Android TV and landscape song-selection devices</p>
 
@@ -47,7 +47,7 @@
 - Segmented database download, verification, merge, and atomic update.
 - Directory creation, database scanning, and download startup only after storage permission is granted.
 - Local disk and USB song scanning, reserved storage settings, and automatic cleanup.
-- Unified Maidong KTV data storage to avoid conflicts with other applications.
+- Unified Lindo KTV data storage to avoid conflicts with other applications.
 
 ## Settings
 
@@ -63,19 +63,20 @@
 - Consistent state and meaning across top, windowed, and full-screen playback controls.
 - Stable focus during list refreshes, paging, tab changes, and song ordering.
 - Focus changes color only and preserves each control's original dimensions, corners, and layout.
-- A consistent circular Maidong logo across the home screen, player, and application information.
+- A consistent circular Lindo logo across the home screen, player, and application information.
 
 ## Project Notice
 
-> **This repository (primary)**: [http://ck.ac19.cn:6699/admin/maidong-ktv](http://ck.ac19.cn:6699/admin/maidong-ktv)
+> **This repository (current)**: [https://github.com/lindo-zy/Lindo-ktv](https://github.com/lindo-zy/Lindo-ktv)
 >
-> **Open-source mirror (Gitee)**: [https://gitee.com/weishilong/maidong-ktv](https://gitee.com/weishilong/maidong-ktv)
+> **Legacy repository (kept as tribute to the Maidong KTV era)**: [https://gitee.com/weishilong/maidong-ktv](https://gitee.com/weishilong/maidong-ktv)
 >
 > **UI/feature framework credit**: [https://gitee.com/yangyachao-X/maidong-ktv](https://gitee.com/yangyachao-X/maidong-ktv)
 >
 > This repository reworks the upstream "Maidong KTV" UI and feature framework, and the core/data layer was
 > rewritten with **DSH (DeepSeek Harness)**: library sync, song-source integration, device auth,
 > risk-control handling, remote logging, and ad blocking are all new implementations.
+> The legacy `maidong-ktv` repositories are preserved as a tribute to the project's history.
 
 Highlights of the reworked data layer:
 
@@ -91,7 +92,7 @@ Requirements: JDK 17, Android SDK (`compileSdk 35`, `minSdk 21`, `targetSdk 25`)
 Gradle wrapper 8.13 (bundled).
 
 ```bash
-cd maidong-ktv
+cd Lindo-ktv
 export JAVA_HOME=/path/to/jdk-17
 export ANDROID_HOME=/path/to/android-sdk
 export ANDROID_SDK_ROOT=$ANDROID_HOME

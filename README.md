@@ -1,13 +1,13 @@
 <p align="center">
-  <img src="app/src/main/res/drawable-nodpi/ktv_logo.png" width="132" alt="麦动 KTV Logo">
+  <img src="app/src/main/res/drawable-nodpi/ktv_logo.png" width="132" alt="灵动 KTV Logo">
 </p>
 
-<h1 align="center">麦动 KTV · Maidong KTV</h1>
+<h1 align="center">灵动 KTV · Lindo KTV</h1>
 
 <p align="center"><b>电视大屏当舞台，手机扫码当点歌台 —— 开机即唱的开源 KTV</b></p>
 
 <p align="center">
-  <a href="https://github.com/ktv668899/maidong-ktv/releases"><img src="https://img.shields.io/github/v/tag/ktv668899/maidong-ktv?label=release&amp;style=flat-square&amp;color=2f81f7&amp;sort=semver" alt="release"></a>
+  <a href="https://github.com/lindo-zy/Lindo-ktv/releases"><img src="https://img.shields.io/github/v/tag/lindo-zy/Lindo-ktv?label=release&amp;style=flat-square&amp;color=2f81f7&amp;sort=semver" alt="release"></a>
   <img src="https://img.shields.io/badge/platform-Android%20TV%20%7C%20Mobile-3DDC84?style=flat-square&amp;logo=android&amp;logoColor=white" alt="platform">
   <img src="https://img.shields.io/badge/Android-4.4%2B%20(API%2019)-3DDC84?style=flat-square" alt="minSdk">
   <img src="https://img.shields.io/badge/Kotlin-1.9.22-7F52FF?style=flat-square&amp;logo=kotlin&amp;logoColor=white" alt="kotlin">
@@ -16,11 +16,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ktv668899/maidong-ktv/stargazers"><img src="https://img.shields.io/github/stars/ktv668899/maidong-ktv?style=flat-square&amp;logo=github&amp;label=stars" alt="stars"></a>
-  <a href="https://github.com/ktv668899/maidong-ktv/forks"><img src="https://img.shields.io/github/forks/ktv668899/maidong-ktv?style=flat-square&amp;logo=github&amp;label=forks" alt="forks"></a>
-  <a href="https://github.com/ktv668899/maidong-ktv/issues"><img src="https://img.shields.io/github/issues/ktv668899/maidong-ktv?style=flat-square&amp;color=e05d44" alt="issues"></a>
-  <img src="https://img.shields.io/github/last-commit/ktv668899/maidong-ktv?style=flat-square&amp;color=6f42c1" alt="last commit">
-  <a href="https://gitee.com/weishilong/maidong-ktv"><img src="https://img.shields.io/badge/Gitee-weishilong%2Fmaidong--ktv-C71D23?style=flat-square&amp;logo=gitee&amp;logoColor=white" alt="gitee"></a>
+  <a href="https://github.com/lindo-zy/Lindo-ktv/stargazers"><img src="https://img.shields.io/github/stars/lindo-zy/Lindo-ktv?style=flat-square&amp;logo=github&amp;label=stars" alt="stars"></a>
+  <a href="https://github.com/lindo-zy/Lindo-ktv/forks"><img src="https://img.shields.io/github/forks/lindo-zy/Lindo-ktv?style=flat-square&amp;logo=github&amp;label=forks" alt="forks"></a>
+  <a href="https://github.com/lindo-zy/Lindo-ktv/issues"><img src="https://img.shields.io/github/issues/lindo-zy/Lindo-ktv?style=flat-square&amp;color=e05d44" alt="issues"></a>
+  <img src="https://img.shields.io/github/last-commit/lindo-zy/Lindo-ktv?style=flat-square&amp;color=6f42c1" alt="last commit">
+  <a href="https://gitee.com/weishilong/maidong-ktv"><img src="https://img.shields.io/badge/legacy-weishilong%2Fmaidong--ktv-C71D23?style=flat-square&amp;logo=gitee&amp;logoColor=white" alt="麦动 KTV 历史仓库"></a>
 </p>
 
 <p align="center"><i>遥控器点歌 · 手机扫码 · 原伴唱切换 · 边下边唱 · 开源无广告</i></p>
@@ -29,7 +29,7 @@
 
 ## 🎤 这是什么
 
-**麦动 KTV** 是一套跑在 Android TV / 电视盒子 / 横屏一体机上的**本地 KTV 点歌应用**：电视负责出画面与声音，手机扫一下屏幕上的二维码就变成点歌台 —— 不用机顶盒、不用点歌机、不用另买曲库硬盘。
+**灵动 KTV** 是一套跑在 Android TV / 电视盒子 / 横屏一体机上的**本地 KTV 点歌应用**：电视负责出画面与声音，手机扫一下屏幕上的二维码就变成点歌台 —— 不用机顶盒、不用点歌机、不用另买曲库硬盘。
 
 - **电视端**：遥控器方向键 + 确认键走完全程，点歌 → 排队 → 下载 → 播放 → 切歌，全程不碰鼠标。
 - **手机端**：同一局域网内打开内置网页，搜歌、点歌、置顶、切原伴唱、调均衡器，比遥控器打字快十倍。
@@ -38,7 +38,8 @@
 
 一句话：**把「KTV 包厢」搬回客厅，只花一台电视的钱。**
 
-> **仓库说明**：主仓在 [Gitee](https://gitee.com/weishilong/maidong-ktv)，本仓库为 GitHub 同步镜像，代码与标签保持对象级一致。
+> **仓库说明**：灵动 KTV 当前仓库为 [github.com/lindo-zy/Lindo-ktv](https://github.com/lindo-zy/Lindo-ktv)。
+> **历史仓库致敬**：[gitee.com/weishilong/maidong-ktv](https://gitee.com/weishilong/maidong-ktv) 保留了项目发展过程中的麦动 KTV 仓库与版本记录。
 > **内容框架来源**：[gitee.com/yangyachao-X/maidong-ktv](https://gitee.com/yangyachao-X/maidong-ktv) —— 本项目在其界面与功能框架基础上，用 **DSH（DeepSeek Harness）** 重写了内核与数据源（曲库同步、歌曲源接入、设备认证、风控应对、远程日志、广告拦截）。
 
 ## ✨ 为什么值得一试
@@ -111,11 +112,11 @@
 
 **方式一：装现成 APK**
 
-到 [Releases](https://github.com/ktv668899/maidong-ktv/releases)（或 [Gitee Releases](https://gitee.com/weishilong/maidong-ktv/releases)）下载最新 `.apk`，U 盘拷到电视安装，或用 adb：
+到 [Releases](https://github.com/lindo-zy/Lindo-ktv/releases) 下载最新 `.apk`，U 盘拷到电视安装，或用 adb；历史版本可在 [Gitee Releases](https://gitee.com/weishilong/maidong-ktv/releases) 查阅：
 
 ```bash
 adb connect 192.168.1.x:5555            # 电视需先开启「网络调试」
-adb install -r maidong-ktv-release.apk
+adb install -r Lindo-ktv-release.apk
 ```
 
 **方式二：自己编译源码** —— 见下一节。
@@ -161,7 +162,7 @@ keyPassword "123456"
 keytool -genkeypair -v -keystore ../ktv_keystore.jks \
   -alias ktv -keyalg RSA -keysize 2048 -validity 10000 \
   -storepass 123456 -keypass 123456 \
-  -dname "CN=Maidong KTV, OU=Dev, O=Maidong, L=Beijing, ST=Beijing, C=CN"
+  -dname "CN=Lindo KTV, OU=Dev, O=Lindo, L=Beijing, ST=Beijing, C=CN"
 ```
 
 ### 编译与安装
@@ -177,7 +178,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 ## 📁 目录结构
 
 ```
-maidong-ktv/
+Lindo-ktv/
 ├── app/
 │   ├── src/main/java/com/local/ktv/
 │   │   ├── MainActivity.kt            # 主界面 / 播放 / 下载编排
@@ -218,12 +219,13 @@ maidong-ktv/
 - **禁止任何形式的营利性使用**：不得打包售卖、硬件预装、收费技术支持，或以本软件承接商业 KTV 运营。
 - **二次分发须保留本协议与原作者信息**，衍生版本同样必须免费、开源、禁止商用。
 - **如果您是付费买到的本软件，说明您被骗了**，请立即向平台举报并申请退款。
-- 本项目基于上游「[麦动 KTV](https://gitee.com/yangyachao-X/maidong-ktv)」的界面与功能框架改造，内核与数据源部分重写；上游框架版权归原作者所有。
+- 本项目基于上游「[麦动 KTV](https://gitee.com/yangyachao-X/maidong-ktv)」的界面与功能框架改造，内核与数据源部分重写；上游框架版权归原作者所有，历史仓库 [weishilong/maidong-ktv](https://gitee.com/weishilong/maidong-ktv) 一并保留致敬。
 - 歌曲、MV 及曲库内容版权归各版权方所有，请遵守所在地区法律法规。
 
 ## 🙏 致谢
 
-- 上游框架作者 [yangyachao-X](https://gitee.com/yangyachao-X) 提供的界面与交互基础
+- 上游框架作者 [yangyachao-X](https://gitee.com/yangyachao-X) 提供的界面与交互基础（[麦动 KTV](https://gitee.com/yangyachao-X/maidong-ktv)）
+- [weishilong/maidong-ktv](https://gitee.com/weishilong/maidong-ktv) 承载了本项目的麦动 KTV 阶段历史，在此保留致敬
 - [IJKPlayer](https://github.com/bilibili/ijkplayer) 提供的播放内核
 - 所有提交 Issue、反馈机型兼容问题的使用者
 
