@@ -16,16 +16,19 @@ REPO_ROOT = SERVER_ROOT.parent                  # 仓库根
 DEFAULT_PORT = 8787
 DEFAULT_RESOLUTION = "720"
 DEFAULT_SONGS_DIR = "data/songs"
-# 歌曲源默认值与 App 内 ktv_api.js 的 CONFIG、KtvJsBridge 注入的版本号保持一致，
-# 可用环境变量 KTV_SOURCE / KTV_APP_ID / KTV_APP_KEY / KTV_SDK_KEY 覆盖。
-DEFAULT_SOURCE = "http://zk.ktv1.top:6677"
-DEFAULT_APP_ID = "d4eeacc6cec3434fbc8c41608a3056a0"
-DEFAULT_APP_KEY = "024210cba40d4385a93e6c2d3249bfb5"
-DEFAULT_SDK_KEY = "19042303a8374f67ae3fe1e25c97936f"
+# ⚠️ 歌曲源密钥与设备 SN 属敏感信息，一律不硬编码（见 AGENTS.md「敏感信息管理」）。
+# 取值顺序：环境变量 KTV_SOURCE / KTV_APP_ID / KTV_APP_KEY / KTV_SDK_KEY / KTV_SN
+# > config.json（lan-server/config.json，已 gitignore）> 缺失则启动报错。
+# 真实值参考仓库根 secrets.properties（App 侧同一套），本机已有 lan-server/config.json。
+DEFAULT_SOURCE = ""
+DEFAULT_APP_ID = ""
+DEFAULT_APP_KEY = ""
+DEFAULT_SDK_KEY = ""
 DEFAULT_VER = "2.0"
 DEFAULT_VN = "4.1.3.03281430"
-# 设备序列号沿用 App 内的注册值；MAC 首次运行随机生成并保存到 data/device.json。
-DEFAULT_SN = "2d7bb4a7d7f8"
+# 设备 SN 未配置时随机生成并保存到 data/device.json（注意：随机 SN 无法对上
+# 源站账号体系，会被风控；正式部署必须在 config.json 里配置注册过的 sn）。
+DEFAULT_SN = ""
 
 
 @dataclass
@@ -97,7 +100,7 @@ def _load_device_identity(data_dir: Path, mac: Optional[str], sn: Optional[str])
         except (OSError, ValueError):
             saved = {}
     result_mac = mac or str(saved.get("mac") or "").strip() or secrets.token_hex(6)
-    result_sn = sn or str(saved.get("sn") or "").strip() or DEFAULT_SN
+    result_sn = sn or str(saved.get("sn") or "").strip() or DEFAULT_SN or secrets.token_hex(6)
     if saved.get("mac") != result_mac or saved.get("sn") != result_sn:
         try:
             with open(path, "w", encoding="utf-8") as handle:
@@ -147,8 +150,7 @@ def load_config(argv: Optional[List[str]] = None) -> Config:
         strict_url_check=strict,
         app_id=_first(os.environ.get("KTV_APP_ID"), raw.get("app_id"), DEFAULT_APP_ID) or DEFAULT_APP_ID,
         app_key=_first(os.environ.get("KTV_APP_KEY"), raw.get("app_key"), DEFAULT_APP_KEY) or DEFAULT_APP_KEY,
-        sdk_key=_first(os.environ.get("KTV_SDK_KEY"), raw.get("sdk_key"), DEFAULT_SDK_KEY) or DEFAULT_SDK_KEY,
-        ver=str(_first(raw.get("ver"), DEFAULT_VER) or DEFAULT_VER),
+        sdk_key=_first(os.environ.get("KTV_SDK_KEY"), raw.get("sdk_key"), DEFAULT_SDK_KEY) or DEFAULT_SDK_KEY,        ver=str(_first(raw.get("ver"), DEFAULT_VER) or DEFAULT_VER),
         vn=str(_first(raw.get("vn"), DEFAULT_VN) or DEFAULT_VN),
         device_mac=mac,
         device_sn=sn,
@@ -164,5 +166,18 @@ def load_config(argv: Optional[List[str]] = None) -> Config:
     )
     if not 1 <= config.port <= 65535:
         raise SystemExit("端口必须在 1~65535 之间")
+    # 敏感配置缺失时启动即报错并给出指引（密钥不入库，必须走 config.json / 环境变量）。
+    missing = [name for name, value in (
+        ("source", config.source),
+        ("app_id", config.app_id),
+        ("app_key", config.app_key),
+        ("sdk_key", config.sdk_key),
+    ) if not value]
+    if missing:
+        raise SystemExit(
+            "歌曲源敏感配置缺失: " + ", ".join(missing) +
+            "。请在 lan-server/config.json（已 gitignore，模板见 config.example.json）"
+            "或环境变量 KTV_SOURCE / KTV_APP_ID / KTV_APP_KEY / KTV_SDK_KEY 中配置，"
+            "禁止把密钥硬编码进源码。")
     config.source = config.source.rstrip("/")
     return config

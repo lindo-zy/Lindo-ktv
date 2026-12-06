@@ -62,9 +62,14 @@ python lan_server.py [--db muse.db] [--songs DIR] [--port 8787] [--no-strict-url
 | `smb_user` / `smb_password` | 空 | 留空为来宾可读；填了则要求 NTLMv2 登录 |
 
 环境变量：`KTV_LAN_DB`、`KTV_LAN_SONGS_DIR`、`KTV_LAN_PORT`、`KTV_RESOLUTION`、
-`KTV_MAC` / `KTV_SN`（设备身份，默认首次运行随机生成一个 MAC 并保存到 `data/device.json`）、
-`KTV_SOURCE` / `KTV_APP_ID` / `KTV_APP_KEY` / `KTV_SDK_KEY`（歌曲源参数，默认值与 App 内一致，
-歌曲源变更时可用环境变量覆盖而不必改代码）。
+`KTV_MAC` / `KTV_SN`（设备身份，未配置时随机生成并保存到 `data/device.json`）、
+`KTV_SOURCE` / `KTV_APP_ID` / `KTV_APP_KEY` / `KTV_SDK_KEY`。
+
+⚠️ **歌曲源密钥与设备 SN 属敏感信息，不入库**（2026-12-06 起）：必须在
+`lan-server/config.json`（已 gitignore，模板见 `config.example.json`）或上述环境变量中
+配置，缺失时启动直接报错。TS 解密密钥表同样不入库，放 `lan-server/local_keys.json`
+（模板见 `local_keys.example.json`，可用 `KTV_DECRYPT_KEYS_FILE` 指定路径）。
+详见仓库根 `AGENTS.md`「敏感信息管理」。
 
 `config.json`、`data/` 都是本机数据，已被 `.gitignore` 忽略，不会被提交。
 

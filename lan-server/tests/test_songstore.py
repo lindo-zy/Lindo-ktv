@@ -11,9 +11,14 @@ from lan_server.songstore import (
 from lan_server.tsdecrypt_keys import THUNDER_KEYS
 from helpers import FakeCdn, FakeSource, SIGNATURES, encrypt_ts, serve, stop, synthetic_ts
 
+# 密钥表来自本地文件（不入库）；新克隆环境缺 local_keys.json 时跳过依赖密钥的用例。
+KEYS_READY = len(THUNDER_KEYS) == 16
+REQUIRES_KEYS = unittest.skipUnless(KEYS_READY, "解密密钥表不可用（缺 lan-server/local_keys.json）")
+
 FULL_SONG = synthetic_ts(180_000)
 
 
+@REQUIRES_KEYS
 class SongStoreTest(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = tempfile.mkdtemp(prefix="ktv-store-")
