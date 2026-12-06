@@ -15,10 +15,6 @@ if (!secretsFile.isFile()) {
 }
 secretsFile.withInputStream { secretsProps.load(it) }
 static String esc(String v) { return '"' + (v ?: '').replace('\\', '\\\\').replace('"', '\\"') + '"' }
-static String escList(String v) {
-    def items = (v ?: '').split(',').collect { it.trim() }.findAll { it }
-    return '[' + items.collect { '"' + it.replace('"', '\\"') + '"' }.join(', ') + ']'
-}
 
 android {
     namespace "com.local.ktv"
@@ -43,7 +39,8 @@ android {
         buildConfigField "String", "SONG_APP_ID", esc(secretsProps.getProperty("song.appId"))
         buildConfigField "String", "SONG_APP_KEY", esc(secretsProps.getProperty("song.appKey"))
         buildConfigField "String", "SONG_SDK_KEY", esc(secretsProps.getProperty("song.sdkKey"))
-        buildConfigField "String", "SONG_HOSTS", escList(secretsProps.getProperty("song.hosts"))
+        // hosts 以英文逗号分隔为单个字符串（BuildConfig 字段只能是 String），Kotlin 侧按逗号拆分
+        buildConfigField "String", "SONG_HOSTS", esc(secretsProps.getProperty("song.hosts"))
         buildConfigField "String", "SONG_MWS", esc(secretsProps.getProperty("song.mws"))
         buildConfigField "String", "SONG_RSA_PUBKEY", esc(secretsProps.getProperty("song.rsaPubkey"))
         buildConfigField "String", "DEVICE_SN", esc(secretsProps.getProperty("device.sn"))
