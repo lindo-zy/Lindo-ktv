@@ -19,3 +19,22 @@
 .audio-row.mic-hw{opacity:.55}.audio-row.mic-hw>small{grid-column:1/3;color:#9f8eb0;font-size:10px;margin-top:2px}.audio-row.mic-hw input[type=range]::-webkit-slider-runnable-track{background:rgba(255,255,255,.14)}.eq-panel{padding:18px;margin-top:14px}.eq-switch{grid-template-columns:1fr 1fr}.eq-bands{margin-top:6px}.eq-band{display:grid;grid-template-columns:1fr auto;align-items:center;margin-top:14px;font-size:12px;color:#e9dfef}.eq-band>span{color:#cbbad9}.eq-band>b{color:var(--gold);font-size:12px}.eq-band b em{font-style:normal;font-size:14px}.eq-presets{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:17px}.eq-preset{height:40px;border-radius:13px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.09);color:#d9cce4;font-size:12px}.eq-preset.active{color:#36123d;background:linear-gradient(135deg,#ffdf7f,#ffb84a);font-weight:700}.eq-hint{margin:14px 0 0;color:#9f8eb0;font-size:10px;line-height:1.5}
 .eq-title{width:100%;padding:0;margin:0;background:transparent;border:0;text-align:left;cursor:pointer}.eq-title-right{display:flex;align-items:center;gap:8px}.eq-chevron{font-style:normal;color:#c9a8e8;font-size:13px;transition:transform .2s}.eq-title[aria-expanded=true] .eq-chevron{transform:rotate(180deg)}.eq-body{margin-top:4px}
 input[type=range]::-webkit-slider-thumb{cursor:grab}input[type=range]::-webkit-slider-thumb:active{cursor:grabbing}input[type=range]::-moz-range-thumb{cursor:grab}
+/* 电脑端后台入口(lan-server 已连接时显示) + 跳转确认弹层 */
+.lan-admin{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:14px 16px;margin-top:14px;border-radius:19px;background:linear-gradient(135deg,rgba(156,77,255,.17),rgba(236,90,204,.07));border:1px solid rgba(156,77,255,.34)}
+.lan-admin-icon{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;background:rgba(156,77,255,.22);color:#d7b6ff;flex:none}
+.lan-admin-icon svg{width:19px;height:19px}
+.lan-admin-copy{min-width:0;flex:1}
+.lan-admin-copy b{display:block;font-size:13px}
+.lan-admin-copy small{display:block;color:#bd9be0;font-size:10.5px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.lan-admin-open{display:flex;align-items:center;color:var(--violet);font-size:12px;flex:none}
+.lan-admin-open i{font-size:17px;font-style:normal;margin-left:2px}
+.lan-admin:active{background:linear-gradient(135deg,rgba(156,77,255,.28),rgba(236,90,204,.12))}
+.sheet-mask{position:fixed;inset:0;z-index:60;background:rgba(8,1,16,.66);display:flex;align-items:flex-end;justify-content:center}
+.sheet{width:min(420px,92%);margin-bottom:18px;background:#1d0b33;border:1px solid var(--line);border-radius:20px;padding:18px}
+.sheet h3{margin:0;font-size:15px}
+.sheet p{margin:8px 0 0;color:var(--muted);font-size:12px;line-height:1.6}
+.sheet-url{display:flex;align-items:center;gap:9px;margin-top:12px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.06);color:var(--gold);font-size:12px;font-variant-numeric:tabular-nums;word-break:break-all}
+.sheet-url i{width:7px;height:7px;border-radius:50%;background:var(--green);flex:none}
+.sheet-actions{display:flex;gap:10px;margin-top:16px}
+.sheet-actions button{flex:1;padding:11px 0;border-radius:12px;background:rgba(255,255,255,.08);font-size:13px}
+.sheet-actions button.primary{background:linear-gradient(135deg,var(--violet),var(--magenta));color:#fff}
